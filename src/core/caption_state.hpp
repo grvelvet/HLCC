@@ -39,27 +39,12 @@ struct ActiveCaption {
     std::string key;           // normalized sound key
     int entnum = -1;           // emitting entity (-1 = unknown)
     int channel = -1;          // engine sound channel
-    bool isGenericNpc = false; // true for repeatable NPCs (Scientist, Security, HECU, ...)
-    int speakerNum = 0;        // >0 when 2+ distinct entities of the same generic role speak in a scene
-    std::wstring speakerTag;   // base tag without brackets (e.g. L"Учёный")
     bool hasOrigin = false;
     float origin[3] = {0.0f, 0.0f, 0.0f};
     float fadeDist = 0.0f;     // >0: smoothly fade out if player moves beyond this distance
     std::vector<CaptionPage> pages;
     int cachedWrapW = 0;
     int cachedMaxLines = -1;
-};
-
-struct SpeakerEntityTrack {
-    int entnum = -1;
-    ULONGLONG lastSeenMs = 0;
-    bool hasOrigin = false;
-    float origin[3] = {0.0f, 0.0f, 0.0f};
-    int assignedNum = 0;
-};
-
-struct SpeakerGroupTrack {
-    std::vector<SpeakerEntityTrack> entities;
 };
 
 struct ActiveTitle {
@@ -78,6 +63,31 @@ inline bool IsSfxCat(subs::RoleCat c) noexcept {
     return c == subs::RoleCat::SFX || c == subs::RoleCat::SFX_DANGER;
 }
 
+inline int CaptionPriority(subs::RoleCat c) noexcept {
+    switch (c) {
+        case subs::RoleCat::VOX:        return 8;
+        case subs::RoleCat::HEV:        return 7;
+        case subs::RoleCat::NPC:        return 5;
+        case subs::RoleCat::SFX_DANGER: return 2;
+        case subs::RoleCat::SFX:        return 1;
+    }
+    return 0;
+}
+
+inline size_t SelectEvictionIndex(const std::deque<ActiveCaption>& captions) noexcept {
+    if (captions.size() <= 1) return 0;
+    size_t bestIdx = 0;
+    int bestPrio = CaptionPriority(captions[0].cat);
+    for (size_t i = 1; i + 1 < captions.size(); ++i) {
+        int prio = CaptionPriority(captions[i].cat);
+        if (prio < bestPrio) {
+            bestPrio = prio;
+            bestIdx = i;
+        }
+    }
+    return bestIdx;
+}
+
 struct CaptionState {
     SRWLOCK lock = SRWLOCK_INIT;
     subs::Config cfg;
@@ -94,7 +104,6 @@ struct CaptionState {
     std::string lastCapKey;
     ULONGLONG lastCapMs = 0;
     std::unordered_map<std::string, ULONGLONG> sfxCooldowns;
-    std::unordered_map<std::wstring, SpeakerGroupTrack> speakerGroups;
     std::unordered_map<std::string, uint32_t> wavDurationCache;
     std::unordered_set<std::string> loggedMissingSounds;
 
@@ -107,9 +116,8 @@ struct CaptionState {
     ULONGLONG lastTimeAdvanceRealMs = 0;
 
     std::string SfxGroupKey(std::string_view norm) const;
-    void AssignSpeakerNumberLocked(ActiveCaption& cap, ULONGLONG nowMs, const float* soundOrigin = nullptr);
     void ClearBuffersLocked();
-    size_t DropForChannelLocked(int entnum, int channel, const std::string* keyFilter);
+    size_t DropForChannelLocked(int entnum, int channel, const std::string* keyFilter, bool fadeOut = false);
     bool IsGamePausedLocked(ULONGLONG nowRealMs) const noexcept;
     void ReloadAllFromDisk(bool reloadDb);
     void CheckIniHotReload();

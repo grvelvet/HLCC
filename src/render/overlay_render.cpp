@@ -219,8 +219,9 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
                 : 0.0f;
             uint8_t capAlpha = static_cast<uint8_t>(std::lround(255.0f * std::min(fIn, fOut)));
 
-            glfont::FontAtlas& capAtlas = (voxReady && (cap.cat == subs::RoleCat::VOX || core::IsSfxCat(cap.cat)))
-                ? voxAtlas_ : atlas_;
+            const bool useItalic = voxReady && (cap.cat == subs::RoleCat::VOX || core::IsSfxCat(cap.cat) ||
+                                                (isHl2Style && cap.cat == subs::RoleCat::HEV));
+            glfont::FontAtlas& capAtlas = useItalic ? voxAtlas_ : atlas_;
             auto measureCap = [&](const std::wstring& s) -> int {
                 if (!isHl2Style && !core::IsSfxCat(cap.cat) && !s.empty() && s[0] == L'[') {
                     size_t rb = s.find(L']');
@@ -235,9 +236,9 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
             std::wstring hl2Full;
             if (isHl2Style) {
                 hl2Full = cap.text;
-                // In HL2 mode: keep [Intercom]/[Radio] (VOX, italic), [HEV], named NPCs ([Rosenberg]/[Otis]/[G-Man]),
-                // and numbered multi-NPCs ([Scientist 1]/[Scientist 2]). Strip tag only for solo generic NPCs.
-                bool stripTag = (cap.cat == subs::RoleCat::NPC && cap.isGenericNpc && cap.speakerNum == 0);
+                // In HL2 mode: keep [Intercom]/[Radio] (VOX, italic) and SFX [tags].
+                // Strip leading [Speaker] / [HEV] tags so dialogue is distinguished purely by color.
+                bool stripTag = (cap.cat == subs::RoleCat::NPC || cap.cat == subs::RoleCat::HEV);
                 if (stripTag && !hl2Full.empty() && hl2Full[0] == L'[') {
                     size_t rb = hl2Full.find(L']');
                     if (rb != std::wstring::npos) {
@@ -271,21 +272,20 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
             perCap.push_back(std::move(lines));
         }
         const int effMaxLines = isHl2Style ? std::min(cfg.max_lines, 4) : cfg.max_lines;
-        size_t firstCap = 0;
-        while (perCap.size() - firstCap > 1 && totalLines > effMaxLines) {
-            totalLines -= static_cast<int>(perCap[firstCap].size());
-            ++firstCap;
-        }
-        if (firstCap > 0) {
-            state.captions.erase(state.captions.begin(), state.captions.begin() + static_cast<ptrdiff_t>(firstCap));
+        while (perCap.size() > 1 && totalLines > effMaxLines) {
+            size_t victim = core::SelectEvictionIndex(state.captions);
+            if (victim >= perCap.size()) break;
+            totalLines -= static_cast<int>(perCap[victim].size());
+            perCap.erase(perCap.begin() + static_cast<ptrdiff_t>(victim));
+            state.captions.erase(state.captions.begin() + static_cast<ptrdiff_t>(victim));
         }
         const int baseBottomY = screenH - (screenH * cfg.bottom_margin_pct) / 100;
         const uint8_t bgAlpha = static_cast<uint8_t>(std::clamp(cfg.bg_alpha, 0, 255));
 
         std::vector<RenderLine> allLines;
         uint8_t maxLineAlpha = 0;
-        for (size_t ci = firstCap; ci < perCap.size(); ++ci) {
-            for (auto& rl : perCap[ci]) {
+        for (auto& capLines : perCap) {
+            for (auto& rl : capLines) {
                 maxLineAlpha = std::max(maxLineAlpha, rl.alpha);
                 allLines.push_back(std::move(rl));
             }

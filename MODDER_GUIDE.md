@@ -63,8 +63,8 @@ The codebase is split into four strictly layered directories with acyclic depend
    - Keys matching `no_occlusion_prefixes` bypass occlusion (`1.0`) and get extended range (`no_occlusion_max_distance`).
    - Keys in `ambientSpecial` (e.g., `tride/`, `nihilanth/`, `intro/`, `intro_`, `radio/`, `rd_`) are treated as global (`isGlobal = true`).
    - Creature SFX cooldowns (`sfx_creature_groups`) split death sounds into `<group>:die` so a monster's death caption is never suppressed by its own attack cooldown.
-4. **Context-Aware `hl2` Speakers (`core/caption_state.cpp`, `render/overlay_render.cpp`)**:
-   - In `style=hl2`, `[Intercom]` / `[Radio]` lines (`RoleCat::VOX`) render in italic with brackets, named NPCs (`[Rosenberg]`, `[Otis]`, `[G-Man]`) keep their brackets, solo generic NPCs omit the speaker prefix and rely on role color, and generic NPCs engaged in a nearby dialogue (`<= 300u`, active caption or `<= 4s`) receive automatic scene numbers (`[Scientist 1]`, `[Scientist 2]`).
+4. **`hl2` Color & Style Formatting (`render/overlay_render.cpp`)**:
+   - In `style=hl2`, all `NPC` and `HEV` lines omit their leading `[Speaker]` / `[HEV]` prefix and are distinguished by role color (`HEV` in pale-orange italic; `color_enemy` separated from `color_ally`), while `[Intercom]` / `[Radio]` (`RoleCat::VOX`) and `[SFX]` keep their brackets in italic.
 
 ---
 
@@ -85,10 +85,10 @@ The codebase is split into four strictly layered directories with acyclic depend
 1. **Add Subtitles Without Recompiling**:
    - Create `<mod_dir>/subtitles_en.tsv` (and/or `subtitles_ru.tsv`, `titles_ru.tsv`).
    - Keep `fallback_dir=valve` in `subtitles.ini` so base Half-Life sounds are inherited automatically.
-   - Add any mod-specific speaker prefixes under `[Roles]` and behind-wall scripted scenes under `no_occlusion_prefixes=` in `subtitles.ini`.
+   - Add an optional `[Roles]` section for mod-specific speaker prefixes and behind-wall scripted scenes under `no_occlusion_prefixes=` in `subtitles.ini`.
 2. **Debugging Sound Keys In-Game**:
    - Set `debug_log=1` in `subtitles.ini` and inspect `subtitles_debug.log` in the Half-Life root folder to see raw/normalized keys, `[sfx-miss]` missing speech/sentence keys, distances, occlusion skips, and hook addresses.
-   - Use `subtitles_reload` in the developer console after editing `.ini` or `.tsv` files.
+   - Use `subtitles_reload`, `subtitles_style`, `subtitles_mode`, and `subtitles_debug` directly in the developer console without restarting the game.
 
 ---
 

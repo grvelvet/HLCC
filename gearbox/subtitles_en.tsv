@@ -201,7 +201,7 @@ fg_damnwalls	10542	[HECU] It's good to see you, sir! It's a real mess out there.
 fg_downthere	16660	[HECU] Shephard, what the hell were you doing down there? Listen, we need to get our asses down to the extraction point near Lambda Sector. With any luck, we'll even get a shot at Freeman on our way out. Now this transit system should take us there, but the door is sealed up pretty tight. Jeez, where's an engineer when you need one?
 fg_evac	3332	[HECU] Shephard! Oh man, we thought you made evac already.
 fg_firepower	5224	[HECU] We may just have enough firepower to push through now. At the very least, we can give it our best shot.
-fg_fixedup	2659	[HECU] Don't worry, soldier, I'll have you fixed up in no time.
+fg_fixedup	2659	[Medic] Don't worry, soldier, I'll have you fixed up in no time.
 fg_getout	7059	[HECU] You got to get out of here! Listen to me, Shephard, those things... they'll kill all of us!
 fg_gren0	1200	[HECU] Incoming!
 fg_gren1	1200	[HECU] Grenade!
@@ -276,7 +276,7 @@ fg_shot2	1200	[HECU] Check your zone.
 fg_shot3	1200	[HECU] Watch it, Corporal!
 fg_shot4	1200	[HECU] Watch your fire, sir!
 fg_shot5	1689	[HECU] Friendly fire! Friendly fire!
-fg_standback	3355	[HECU] It's Shephard! Hey, stand back and I'll cut it! We're gonna need your help!
+fg_standback	3355	[Engineer] It's Shephard! Hey, stand back and I'll cut it! We're gonna need your help!
 fg_standoff	8719	[HECU] I heard about some kind of big standoff at the dam up ahead. I say we make our break for it now. It ain't gonna get any better, that's for sure. And I bet they could use our help.
 fg_stop1	1238	[HECU] This is my post, sir.
 fg_stop2	1698	[HECU] I've been ordered to stay here, sir.

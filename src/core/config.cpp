@@ -193,12 +193,12 @@ void Config::InitDefaultRoles() {
     roles.push_back({"dr_",        col("color_drill",     {120,235,120}), RoleCat::NPC});
     roles.push_back({"di_",        col("color_drill",     {120,235,120}), RoleCat::NPC});
     roles.push_back({"bootcamp/",  col("color_drill",     {120,235,120}), RoleCat::NPC});
-    roles.push_back({"hgrunt/",    col("color_enemy",     {120,235,120}), RoleCat::NPC});
-    roles.push_back({"hg_",        col("color_enemy",     {120,235,120}), RoleCat::NPC});
+    roles.push_back({"hgrunt/",    col("color_enemy",     {240,130,100}), RoleCat::NPC});
+    roles.push_back({"hg_",        col("color_enemy",     {240,130,100}), RoleCat::NPC});
     roles.push_back({"ops/",       col("color_blackops",  {245,95,95}),   RoleCat::NPC});
     roles.push_back({"bo_",        col("color_blackops",  {245,95,95}),   RoleCat::NPC});
-    roles.push_back({"fvox/",      col("color_hev",       {255,195,65}), RoleCat::HEV});
-    roles.push_back({"hev_",       col("color_hev",       {255,195,65}), RoleCat::HEV});
+    roles.push_back({"fvox/",      col("color_hev",       {245,195,135}), RoleCat::HEV});
+    roles.push_back({"hev_",       col("color_hev",       {245,195,135}), RoleCat::HEV});
     roles.push_back({"vox/",       col("color_vox",       {155,215,255}), RoleCat::VOX});
     roles.push_back({"vox_",       col("color_vox",       {155,215,255}), RoleCat::VOX});
     roles.push_back({"tride/",     col("color_vox",       {155,215,255}), RoleCat::VOX});
@@ -372,7 +372,7 @@ std::pair<Rgb, RoleCat> Config::Classify(std::string_view normKey, std::string_v
         return {getCol("color_vox", {155,215,255}), RoleCat::VOX};
     }
     if (text.starts_with("[HEV]")) {
-        return {getCol("color_hev", {255,195,65}), RoleCat::HEV};
+        return {getCol("color_hev", {245,195,135}), RoleCat::HEV};
     }
     return {default_color, RoleCat::NPC};
 }

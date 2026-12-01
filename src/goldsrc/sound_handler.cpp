@@ -41,6 +41,29 @@ bool TraceHeightClear(event_api_t* ev, const float* origin, float zOff, int flag
     if (tr.fraction > outBestFrac) outBestFrac = tr.fraction;
     return tr.fraction >= 0.92f;
 }
+
+// cl_entity_t::model is at +0x0B94 and model_t::name is char[64] at +0x0000 in GoldSrc x86.
+std::string GetEntityModelName(int entnum) {
+    if (entnum <= 0 || !g_ctx.engfuncs || !g_ctx.engfuncs->GetEntityByIndex) return {};
+    const void* ent = g_ctx.engfuncs->GetEntityByIndex(entnum);
+    if (!ent || reinterpret_cast<uintptr_t>(ent) < 0x10000) return {};
+    const char* mdl = *reinterpret_cast<const char* const*>(static_cast<const uint8_t*>(ent) + 0x0B94);
+    if (!mdl || reinterpret_cast<uintptr_t>(mdl) < 0x10000) return {};
+    size_t len = ::strnlen(mdl, 64);
+    return subs::Config::Lower(std::string_view(mdl, len));
+}
+
+void ResolveSpecialistTagFromEntity(core::ActiveCaption& cap, int entnum, bool isRu) {
+    if (cap.cat != subs::RoleCat::NPC) return;
+    if (!cap.text.starts_with(L"[HECU]")) return;
+    std::string mdl = GetEntityModelName(entnum);
+    if (mdl.empty()) return;
+    if (mdl.contains("medic")) {
+        cap.text.replace(0, 6, isRu ? L"[\u041C\u0435\u0434\u0438\u043A]" : L"[Medic]");
+    } else if (mdl.contains("torch")) {
+        cap.text.replace(0, 6, isRu ? L"[\u0418\u043D\u0436\u0435\u043D\u0435\u0440]" : L"[Engineer]");
+    }
+}
 } // namespace
 
 uint32_t ComputeCaptionDurationMs(uint32_t rawMs, const std::string& utf8Text) {
@@ -193,9 +216,9 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
         size_t dropped = 0;
         AcquireSRWLockExclusive(&st.lock);
         if (exclusiveChan) {
-            dropped = st.DropForChannelLocked(entnum, entchannel, nullptr);
+            dropped = st.DropForChannelLocked(entnum, entchannel, nullptr, true);
         } else if (!stopNorm.empty()) {
-            dropped = st.DropForChannelLocked(entnum, entchannel, &stopNorm);
+            dropped = st.DropForChannelLocked(entnum, entchannel, &stopNorm, true);
         }
         ReleaseSRWLockExclusive(&st.lock);
         if (dropped > 0) {
@@ -356,9 +379,10 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
     } else if (!isGlobal && (norm.starts_with("hg_taunt") || norm.starts_with("hg_alert") ||
                              norm.starts_with("hg_cover") || norm.starts_with("hg_charge") ||
                              norm.starts_with("hg_clear") || norm.starts_with("hg_check") ||
-                             norm.starts_with("hg_quest") || norm.starts_with("fg_taunt") ||
-                             norm.starts_with("fg_alert") || norm.starts_with("fg_cover") ||
-                             norm.starts_with("fg_charge"))) {
+                             norm.starts_with("hg_quest") || norm.starts_with("hg_shot") ||
+                             norm.starts_with("fg_taunt") || norm.starts_with("fg_alert") ||
+                             norm.starts_with("fg_cover") || norm.starts_with("fg_charge") ||
+                             norm.starts_with("fg_shot"))) {
         if (auto it = st.sfxCooldowns.find("combat_bark"); it != st.sfxCooldowns.end() &&
             nowMs >= it->second && (nowMs - it->second) < 2200) {
             ReleaseSRWLockExclusive(&st.lock);
@@ -384,7 +408,7 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
     cap.key = norm;
     cap.entnum = entnum;
     cap.channel = entchannel;
-    st.AssignSpeakerNumberLocked(cap, nowMs, (origin && !originZero) ? origin : nullptr);
+    ResolveSpecialistTagFromEntity(cap, entnum, st.cfg.language == "ru");
     if (!isGlobal && !isNoOcc && origin && !originZero) {
         cap.hasOrigin = true;
         cap.origin[0] = origin[0];

@@ -64,6 +64,11 @@ jobs:
               print(f'{mod}: OK ({len(ru)} entries)')
           "@
 
+      - name: Run core unit tests
+        shell: cmd
+        run: |
+          call tests\run_tests.bat
+
       - name: Build version.dll
         shell: cmd
         run: |

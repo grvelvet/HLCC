@@ -49,6 +49,94 @@ void __cdecl Cmd_HevVoice() {
     g_ctx.hev.ToggleVoice(g_ctx.engfuncs);
 }
 
+std::string ReadCmdArg1() {
+    if (g_ctx.engfuncs && g_ctx.engfuncs->Cmd_Argc && g_ctx.engfuncs->Cmd_Argv &&
+        g_ctx.engfuncs->Cmd_Argc() >= 2) {
+        if (const char* arg = g_ctx.engfuncs->Cmd_Argv(1)) {
+            return subs::Config::Lower(subs::Config::TrimView(arg));
+        }
+    }
+    return {};
+}
+
+void __cdecl Cmd_SubtitlesStyle() {
+    std::string arg = ReadCmdArg1();
+    auto& st = g_ctx.captions;
+    AcquireSRWLockExclusive(&st.lock);
+    if (arg.empty()) {
+        st.cfg.style = (st.cfg.style == "hl2") ? "default" : "hl2";
+    } else if (arg == "hl2" || arg == "default") {
+        st.cfg.ApplySettingKey("style", arg);
+    } else {
+        std::string cur = st.cfg.style;
+        ReleaseSRWLockExclusive(&st.lock);
+        if (g_ctx.engfuncs && g_ctx.engfuncs->Con_Printf) {
+            g_ctx.engfuncs->Con_Printf("[Subtitles] Usage: subtitles_style [default|hl2] (current: %s)\n", cur.c_str());
+        }
+        return;
+    }
+    for (auto& c : st.captions) {
+        c.pages.clear();
+        c.cachedWrapW = 0;
+        c.cachedMaxLines = -1;
+    }
+    std::string cur = st.cfg.style;
+    ReleaseSRWLockExclusive(&st.lock);
+    if (g_ctx.engfuncs && g_ctx.engfuncs->Con_Printf) {
+        g_ctx.engfuncs->Con_Printf("[Subtitles] Style: %s\n", cur.c_str());
+    }
+}
+
+void __cdecl Cmd_SubtitlesMode() {
+    std::string arg = ReadCmdArg1();
+    auto& st = g_ctx.captions;
+    AcquireSRWLockExclusive(&st.lock);
+    if (arg.empty()) {
+        st.cfg.captions_mode = (st.cfg.captions_mode == "dialogue") ? "full" : "dialogue";
+    } else if (arg == "full" || arg == "dialogue" || arg == "dialog" || arg == "speech" || arg == "speech_only") {
+        st.cfg.ApplySettingKey("captions_mode", arg);
+    } else {
+        std::string cur = st.cfg.captions_mode;
+        ReleaseSRWLockExclusive(&st.lock);
+        if (g_ctx.engfuncs && g_ctx.engfuncs->Con_Printf) {
+            g_ctx.engfuncs->Con_Printf("[Subtitles] Usage: subtitles_mode [full|dialogue] (current: %s)\n", cur.c_str());
+        }
+        return;
+    }
+    if (st.cfg.captions_mode == "dialogue") {
+        std::erase_if(st.captions, [](const core::ActiveCaption& c) { return core::IsSfxCat(c.cat); });
+    }
+    std::string cur = st.cfg.captions_mode;
+    ReleaseSRWLockExclusive(&st.lock);
+    if (g_ctx.engfuncs && g_ctx.engfuncs->Con_Printf) {
+        g_ctx.engfuncs->Con_Printf("[Subtitles] Mode: %s\n", cur.c_str());
+    }
+}
+
+void __cdecl Cmd_SubtitlesDebug() {
+    std::string arg = ReadCmdArg1();
+    auto& st = g_ctx.captions;
+    AcquireSRWLockExclusive(&st.lock);
+    if (arg.empty()) {
+        st.cfg.debug_log = !st.cfg.debug_log;
+    } else if (arg == "0" || arg == "1" || arg == "off" || arg == "on") {
+        st.cfg.debug_log = (arg == "1" || arg == "on");
+    } else {
+        bool cur = st.cfg.debug_log;
+        ReleaseSRWLockExclusive(&st.lock);
+        if (g_ctx.engfuncs && g_ctx.engfuncs->Con_Printf) {
+            g_ctx.engfuncs->Con_Printf("[Subtitles] Usage: subtitles_debug [0|1] (current: %d)\n", cur ? 1 : 0);
+        }
+        return;
+    }
+    core::SetLogContext(st.cfg.debug_log, st.exeDir);
+    bool cur = st.cfg.debug_log;
+    ReleaseSRWLockExclusive(&st.lock);
+    if (g_ctx.engfuncs && g_ctx.engfuncs->Con_Printf) {
+        g_ctx.engfuncs->Con_Printf("[Subtitles] Debug log: %s\n", cur ? "ON" : "OFF");
+    }
+}
+
 BOOL WINAPI Hook_WglSwapBuffers(HDC hdc) {
     if (g_ctx.hudFboCapturedThisFrame && g_ctx.screenW > 0 && g_ctx.screenH > 0 && g_ctx.gl.Load().has_value()) {
         g_ctx.hudFboCapturedThisFrame = false;
@@ -492,6 +580,9 @@ int __cdecl Hook_Initialize(cl_enginefunc_t* pEnginefuncs, int iVersion) {
         if (pEnginefuncs->pfnAddCommand) {
             pEnginefuncs->pfnAddCommand("subtitles_reload", Cmd_SubtitlesReload);
             pEnginefuncs->pfnAddCommand("subtitles_clear", Cmd_SubtitlesClear);
+            pEnginefuncs->pfnAddCommand("subtitles_style", Cmd_SubtitlesStyle);
+            pEnginefuncs->pfnAddCommand("subtitles_mode", Cmd_SubtitlesMode);
+            pEnginefuncs->pfnAddCommand("subtitles_debug", Cmd_SubtitlesDebug);
             pEnginefuncs->pfnAddCommand("hev_voice", Cmd_HevVoice);
         }
     }

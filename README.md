@@ -29,11 +29,11 @@
    ```
 
 ### Quick `subtitles.ini` Reference
-Changes hot-reload in-game within ~1 second (or run `subtitles_reload` in the console; also available: `subtitles_clear`, `hev_voice`).
+Changes hot-reload in-game within ~1 second. Console commands: `subtitles_style [default|hl2]`, `subtitles_mode [full|dialogue]`, `subtitles_debug [0|1]`, `subtitles_reload`, `subtitles_clear`, `hev_voice`.
 
 | Section / Key | Description |
 | :--- | :--- |
-| `[Visual]` `style` / `font_name` / `font_size` | `default` (dynamic rounded plate) or `hl2` (scrolling box); GDI font face and height (`0` = auto) |
+| `[Visual]` `style` / `font_name` / `font_size` | `default` (dynamic plate with `[Speaker]` tags) or `hl2` (scrolling box, color & italic without NPC/HEV tags); GDI font and height (`0` = auto) |
 | `[Visual]` `bottom_margin_pct` / `max_width_pct` / `max_lines` | Screen position, plate width (`%`), and max visible lines |
 | `[Visual]` `bg_color` / `bg_alpha` / `bg_radius` | Plate RGB background color, opacity (`0..255`), and corner radius |
 | `[Colors]` `color_scientist`, `color_hev`, `color_sfx`, ... | Custom RGB colors per speaker/SFX role |
@@ -60,11 +60,11 @@ Architecture, building from source (`LLVM-MinGW`), mod adaptation, and translati
    ```
 
 ### Краткая справка по `subtitles.ini`
-Настройки подхватываются в игре автоматически за ~1 секунду (либо командой `subtitles_reload` в консоли; также доступны `subtitles_clear` и `hev_voice`).
+Настройки подхватываются в игре автоматически за ~1 секунду. Консольные команды: `subtitles_style [default|hl2]`, `subtitles_mode [full|dialogue]`, `subtitles_debug [0|1]`, `subtitles_reload`, `subtitles_clear`, `hev_voice`.
 
 | Секция / Ключ | Назначение |
 | :--- | :--- |
-| `[Visual]` `style` / `font_name` / `font_size` | Пресет `default` (динамическая плашка) или `hl2` (окно со скроллом); шрифт и размер (`0` = авто) |
+| `[Visual]` `style` / `font_name` / `font_size` | Пресет `default` (плашка со `[Спикерами]`) или `hl2` (окно со скроллом, цвет и курсив без тегов NPC/HEV); шрифт и размер (`0` = авто) |
 | `[Visual]` `bottom_margin_pct` / `max_width_pct` / `max_lines` | Отступ снизу (`%`), ширина плашки (`%`) и лимит строк на экране |
 | `[Visual]` `bg_color` / `bg_alpha` / `bg_radius` | Цвет фона (RGB), прозрачность (`0..255`) и скругление углов |
 | `[Colors]` `color_scientist`, `color_hev`, `color_sfx`, ... | RGB-цвета для каждой роли и SFX |
