@@ -18,7 +18,7 @@
 
 ## English
 
-**HLCC** is a closed-captions and OpenGL overlay `version.dll` proxy for the Steam GoldSrc trilogy (**Half-Life**, **Opposing Force**, and **Blue Shift**). It hooks engine audio (`hw.dll`) and client state (`client.dll`) at runtime without modifying game files. Supports `default` and `hl2` visual styles, **EN / RU / INT** localization (auto-detected EN/RU plus custom `subtitles_*.tsv` in `[Files]`), per-mod `[Mod:*]` profiles, FBO HUD scaling, and an optional 3D OpenGL flashlight.
+**HLCC** adds customizable closed captions to the Steam GoldSrc trilogy (**Half-Life**, **Opposing Force**, and **Blue Shift**) without modifying original game files. Includes `default` and `hl2` visual styles, built-in **EN / RU** translations (plus custom `.tsv` languages), per-mod profiles, HUD scaling, and an optional 3D OpenGL flashlight.
 
 ### Installation
 1. Download `HLCC-v*-win32.zip` from **Releases** and extract it next to `hl.exe`.
@@ -49,7 +49,7 @@ Architecture, building from source (`LLVM-MinGW`), mod adaptation, and translati
 
 ## Русский
 
-**HLCC** — прокси `version.dll` с субтитрами и OpenGL-оверлеем для Steam-трилогии на GoldSrc (**Half-Life**, **Opposing Force**, **Blue Shift**). Подключается к `hw.dll` и `client.dll` на лету без изменения оригинальных файлов игры. Поддерживает стили `default` и `hl2`, локализацию **RU / EN / INT** (автоопределение RU/EN + любой свой перевод через `subtitles_*.tsv` в `[Files]`), профили модов `[Mod:*]`, масштабирование HUD и опциональный 3D OpenGL-фонарик.
+**HLCC** добавляет настраиваемые субтитры в Steam-трилогию на GoldSrc (**Half-Life**, **Opposing Force** и **Blue Shift**), не затрагивая оригинальные файлы игры. В комплекте два стиля оформления (`default` и `hl2`), русский и английский переводы из коробки (плюс подключение своих `.tsv`), отдельные профили для модов, масштабирование HUD и опциональный 3D-фонарик.
 
 ### Установка
 1. Скачайте `HLCC-v*-win32.zip` из **Releases** и распакуйте в корневую папку с `hl.exe`.
