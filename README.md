@@ -18,10 +18,10 @@
 
 ## English
 
-**HLCC** is an external C++23 closed-captions and overlay engine for the Steam GoldSrc trilogy (**Half-Life**, **Opposing Force**, and **Blue Shift**). Because GoldSrc lacks a built-in closed-caption system and modern Unicode overlay pipeline, HLCC attaches cleanly at runtime as a `version.dll` proxy—hooking engine audio (`hw.dll`), client state (`client.dll`), and drawing subtitles directly over the OpenGL frame without modifying original game files. It supports `default` and `hl2` visual presets, **EN / RU / INT** localization (auto-detected EN/RU plus any custom language via `subtitles_*.tsv` patterns in `[Files]`), per-mod `[Mod:*]` profiles, and optional extras such as FBO HUD scaling and a projected 3D OpenGL flashlight.
+**HLCC** is a closed-captions and OpenGL overlay `version.dll` proxy for the Steam GoldSrc trilogy (**Half-Life**, **Opposing Force**, and **Blue Shift**). It hooks engine audio (`hw.dll`) and client state (`client.dll`) at runtime without modifying game files. Supports `default` and `hl2` visual styles, **EN / RU / INT** localization (auto-detected EN/RU plus custom `subtitles_*.tsv` in `[Files]`), per-mod `[Mod:*]` profiles, FBO HUD scaling, and an optional 3D OpenGL flashlight.
 
 ### Installation
-1. Download `HLCC-win32.zip` from **Releases** and extract it next to `hl.exe`.
+1. Download `HLCC-v*-win32.zip` from **Releases** and extract it next to `hl.exe`.
 2. Launch the game in **OpenGL** video mode.
 3. **Linux / Steam Deck:** enable **Proton** in Steam compatibility properties and add to Launch Options:
    ```text
@@ -49,10 +49,10 @@ Architecture, building from source (`LLVM-MinGW`), mod adaptation, and translati
 
 ## Русский
 
-**HLCC** — внешний движок субтитров и оверлея на C++23 для Steam-трилогии на GoldSrc (**Half-Life**, **Opposing Force** и **Blue Shift**). Поскольку в самом GoldSrc нет встроенной системы субтитров и нормального рендера юникода поверх кадра, HLCC подключается на лету как прокси `version.dll`: перехватывает звук (`hw.dll`) и клиент (`client.dll`), не меняя оригинальные файлы игры, и выводит субтитры прямо в OpenGL-кадр. Поддерживаются пресеты `default` и `hl2`, локализация **RU / EN / INT** (автоопределение русского и английского + подключение любого другого перевода через паттерны `subtitles_*.tsv` в `[Files]`), профили модов `[Mod:*]`, а также опциональные FBO-масштабирование HUD и 3D OpenGL-фонарик.
+**HLCC** — прокси `version.dll` с субтитрами и OpenGL-оверлеем для Steam-трилогии на GoldSrc (**Half-Life**, **Opposing Force**, **Blue Shift**). Подключается к `hw.dll` и `client.dll` на лету без изменения оригинальных файлов игры. Поддерживает стили `default` и `hl2`, локализацию **RU / EN / INT** (автоопределение RU/EN + любой свой перевод через `subtitles_*.tsv` в `[Files]`), профили модов `[Mod:*]`, масштабирование HUD и опциональный 3D OpenGL-фонарик.
 
 ### Установка
-1. Скачайте `HLCC-win32.zip` из **Releases** и распакуйте в корневую папку с `hl.exe`.
+1. Скачайте `HLCC-v*-win32.zip` из **Releases** и распакуйте в корневую папку с `hl.exe`.
 2. Запускайте игру в режиме **OpenGL**.
 3. **Linux / Steam Deck:** включите **Proton** в свойствах совместимости Steam и добавьте в параметры запуска:
    ```text

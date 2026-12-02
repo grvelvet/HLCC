@@ -1,7 +1,28 @@
+param(
+    [string]$Version = ""
+)
+
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $stage = Join-Path $root "release\staging"
-$zipPath = Join-Path $root "release\HLCC-win32.zip"
+
+if (-not $Version) {
+    if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME) {
+        $Version = $env:GITHUB_REF_NAME
+    } else {
+        try {
+            $Version = (& git -C $root describe --tags --exact-match 2>$null)
+            if (-not $Version) {
+                $Version = (& git -C $root describe --tags --abbrev=0 2>$null)
+            }
+        } catch {
+            $Version = ""
+        }
+    }
+}
+
+$zipName = if ($Version) { "HLCC-$Version-win32.zip" } else { "HLCC-win32.zip" }
+$zipPath = Join-Path $root "release\$zipName"
 
 if (!(Test-Path (Join-Path $root "version.dll"))) {
     throw "version.dll not found. Run src\build.bat first."
