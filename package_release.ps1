@@ -10,14 +10,11 @@ if (-not $Version) {
     if ($env:GITHUB_REF_TYPE -eq "tag" -and $env:GITHUB_REF_NAME) {
         $Version = $env:GITHUB_REF_NAME
     } else {
-        try {
-            $Version = (& git -C $root describe --tags --exact-match 2>$null)
-            if (-not $Version) {
-                $Version = (& git -C $root describe --tags --abbrev=0 2>$null)
-            }
-        } catch {
-            $Version = ""
-        }
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $Version = (& git -C $root describe --tags --abbrev=0 2>$null | Select-Object -First 1)
+        $ErrorActionPreference = $prevEap
+        if ($LASTEXITCODE -ne 0) { $Version = "" }
     }
 }
 
