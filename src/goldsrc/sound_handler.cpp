@@ -504,9 +504,10 @@ client_textmessage_t* __cdecl Hook_TextMessageGet(const char* pName) {
     st.activeTitles.push_back(std::move(at));
     if (st.activeTitles.size() > 8) st.activeTitles.erase(st.activeTitles.begin());
 
-    static client_textmessage_t s_suppressed[16];
+    // Protected by exclusive st.lock acquired above.
+    static client_textmessage_t s_suppressed[32];
     static unsigned s_suppressedIdx = 0;
-    client_textmessage_t& sup = s_suppressed[s_suppressedIdx++ & 15];
+    client_textmessage_t& sup = s_suppressed[s_suppressedIdx++ & 31];
     sup = *orig;
     sup.effect = 0;
     sup.r1 = sup.g1 = sup.b1 = sup.a1 = 0;

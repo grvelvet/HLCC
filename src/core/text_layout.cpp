@@ -1,6 +1,6 @@
 #include "core/text_layout.hpp"
 
-#include <cwctype>
+#include <windows.h>
 
 namespace core {
 
@@ -21,7 +21,7 @@ std::vector<std::wstring> SplitSentenceClauses(const std::wstring& s) {
         bool dotBreak = (c == L'.' && s[i + 1] == L' ' && i >= 2 && s[i - 1] != L'.');
         if ((endMark && s[i + 1] == L' ') || dotBreak) {
             // Avoid splitting abbreviations like "д.ф.н." where next char is lowercase.
-            if (dotBreak && i + 2 < s.size() && std::iswlower(s[i + 2])) continue;
+            if (dotBreak && i + 2 < s.size() && IsCharLowerW(s[i + 2])) continue;
             std::wstring part = TrimWs(s.substr(start, i - start + 1));
             if (!part.empty()) out.push_back(std::move(part));
             start = i + 2;

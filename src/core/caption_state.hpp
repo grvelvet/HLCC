@@ -74,8 +74,12 @@ inline int CaptionPriority(subs::RoleCat c) noexcept {
     return 0;
 }
 
+/**
+ * @brief Selects the lowest-priority caption to evict while preserving the newest entry.
+ * @pre !captions.empty() (returns 0 if empty).
+ */
 inline size_t SelectEvictionIndex(const std::deque<ActiveCaption>& captions) noexcept {
-    if (captions.size() <= 1) return 0;
+    if (captions.empty() || captions.size() == 1) return 0;
     size_t bestIdx = 0;
     int bestPrio = CaptionPriority(captions[0].cat);
     for (size_t i = 1; i + 1 < captions.size(); ++i) {

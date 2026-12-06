@@ -48,13 +48,20 @@ void OverlayRenderer::DrawActiveTitles(glfont::GlApi& gl, core::CaptionState& st
             lines.emplace_back(part.begin(), part.end());
         }
 
+        const int safeMargin = std::max(16, std::min(screenW, screenH) / 40);
         int totalH = static_cast<int>(lines.size()) * lineStep;
-        int baseY = (at.y < 0.0f) ? (screenH - totalH) / 2 : static_cast<int>(at.y * static_cast<float>(screenH));
+        int baseY = (at.y < 0.0f)
+            ? (screenH - totalH) / 2
+            : std::clamp(static_cast<int>(at.y * static_cast<float>(screenH)),
+                         safeMargin, std::max(safeMargin, screenH - safeMargin - totalH));
 
         for (size_t li = 0; li < lines.size(); ++li) {
             if (lines[li].empty()) continue;
             int w = titleAtlas_.MeasureWidth(gl, lines[li]);
-            int x = (at.x < 0.0f) ? (screenW - w) / 2 : static_cast<int>(at.x * static_cast<float>(screenW));
+            int x = (at.x < 0.0f)
+                ? (screenW - w) / 2
+                : std::clamp(static_cast<int>(at.x * static_cast<float>(screenW)),
+                             safeMargin, std::max(safeMargin, screenW - safeMargin - w));
             int y = baseY + static_cast<int>(li) * lineStep;
             titleAtlas_.DrawText(gl, x, y, lines[li], 255, 255, 255, static_cast<uint8_t>(alpha), false);
         }
@@ -264,7 +271,7 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
                     hl2Full.replace(p, 2, L"\n");
                 }
                 if (ci + 1 == state.captions.size()) {
-                    hl2CapDurMs = std::max<ULONGLONG>(1, cap.expire_ms - cap.start_ms);
+                    hl2CapDurMs = (cap.expire_ms > cap.start_ms) ? (cap.expire_ms - cap.start_ms) : 1ULL;
                     hl2CapElapsedMs = (state.gameMs >= cap.start_ms) ? (state.gameMs - cap.start_ms) : 0;
                 }
             }

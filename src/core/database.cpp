@@ -71,7 +71,10 @@ std::expected<size_t, std::string> Database::LoadSubtitlesTsv(const std::string&
         uint32_t dur = 0;
         std::string_view durSv = Config::TrimView(cols[1]);
         if (!durSv.empty()) {
-            std::from_chars(durSv.data(), durSv.data() + durSv.size(), dur);
+            auto [ptr, ec] = std::from_chars(durSv.data(), durSv.data() + durSv.size(), dur);
+            if (ec != std::errc{} || ptr != durSv.data() + durSv.size()) {
+                dur = 0;
+            }
         }
         if (dur == 0) dur = 2000;
         std::string txt = UnescapeNewlines(cols[2]);

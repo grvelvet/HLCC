@@ -29,7 +29,7 @@ const char* WeaponIdToHevSentence(int id) {
 } // namespace
 
 void HevRestore::ResetLocked() noexcept {
-    prevBattery = -1;
+    prevBattery.store(-1, std::memory_order_relaxed);
     prevHealth = -1;
     lastNativeHevMs = 0;
     lastNativeHevEndMs = 0;
@@ -46,7 +46,7 @@ void HevRestore::NoteNativeHevLocked(ULONGLONG nowMs, uint32_t durMs) noexcept {
 bool HevRestore::ConsumePendingPowerRestoredLocked(ULONGLONG nowMs) noexcept {
     if (pendingPowerAtMs != 0 && nowMs >= pendingPowerAtMs) {
         pendingPowerAtMs = 0;
-        return (prevBattery > 0);
+        return (prevBattery.load(std::memory_order_relaxed) > 0);
     }
     return false;
 }
@@ -67,7 +67,8 @@ bool HevRestore::TryTrigger(core::CaptionState& state, cl_enginefunc_t* eng, Hev
     const ULONGLONG nowMs = state.gameMs;
     const ULONGLONG nativeGapMs = (cue == kHevPowerRestored) ? 3500ULL : 1800ULL;
     const ULONGLONG cueCooldownMs = (cue == kHevPowerRestored) ? 45000ULL : 15000ULL;
-    bool ok = state.cfg.restore_unused_hev && state.cfg.enable_hev && voiceEnabled &&
+    bool ok = state.cfg.restore_unused_hev && state.cfg.enable_hev &&
+              voiceEnabled.load(std::memory_order_relaxed) &&
               nowMs >= 2000 &&
               (lastNativeHevMs == 0 || nowMs - lastNativeHevMs >= nativeGapMs) &&
               (lastNativeHevEndMs == 0 || nowMs >= lastNativeHevEndMs + nativeGapMs) &&
@@ -87,13 +88,13 @@ bool HevRestore::TryTrigger(core::CaptionState& state, cl_enginefunc_t* eng, Hev
 }
 
 void HevRestore::ToggleVoice(cl_enginefunc_t* eng) {
-    voiceEnabled = !voiceEnabled;
-    PlaySentence(eng, voiceEnabled ? "!HEV_V0" : "!HEV_V1");
+    bool next = !voiceEnabled.load(std::memory_order_relaxed);
+    voiceEnabled.store(next, std::memory_order_relaxed);
+    PlaySentence(eng, next ? "!HEV_V0" : "!HEV_V1");
 }
 
 void HevRestore::OnBatteryValue(core::CaptionState& state, cl_enginefunc_t* eng, int battery) {
-    int prev = prevBattery;
-    prevBattery = battery;
+    int prev = prevBattery.exchange(battery, std::memory_order_relaxed);
     if (prev < 0) return;
     if (prev > 0 && battery == 0) {
         AcquireSRWLockExclusive(&state.lock);
@@ -134,9 +135,12 @@ void HevRestore::OnDamageEvent(core::CaptionState& state, cl_enginefunc_t* eng, 
         TryTrigger(state, eng, kHevBloodLoss, "!HEV_DMG6");
     } else if ((dmgBits & kDmgPhysical) && dmgTake >= 20) {
         TryTrigger(state, eng, kHevLaceration, "!HEV_DMG1");
-    } else if (dmgSave >= 20 && prevBattery > 0) {
-        TryTrigger(state, eng, (prevBattery <= 10) ? kHevSuitCrit : kHevSuitDmg,
-                   (prevBattery <= 10) ? "!HEV_E2" : "!HEV_E4");
+    } else if (dmgSave >= 20) {
+        int bat = prevBattery.load(std::memory_order_relaxed);
+        if (bat > 0) {
+            TryTrigger(state, eng, (bat <= 10) ? kHevSuitCrit : kHevSuitDmg,
+                       (bat <= 10) ? "!HEV_E2" : "!HEV_E4");
+        }
     }
 }
 
@@ -148,7 +152,8 @@ void HevRestore::OnWeapPickup(core::CaptionState& state, cl_enginefunc_t* eng, i
     AcquireSRWLockExclusive(&state.lock);
     const ULONGLONG nowMs = state.gameMs;
     uint32_t bit = (1u << weapId);
-    bool ok = state.cfg.restore_unused_hev && state.cfg.enable_hev && voiceEnabled &&
+    bool ok = state.cfg.restore_unused_hev && state.cfg.enable_hev &&
+              voiceEnabled.load(std::memory_order_relaxed) &&
               nowMs >= 1000 && (announcedWeaponsMask & bit) == 0 &&
               (lastNativeHevEndMs == 0 || nowMs >= lastNativeHevEndMs + 1000ULL);
     if (ok) {

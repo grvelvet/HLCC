@@ -190,6 +190,34 @@ void TestAuditRegressionCases(const std::string& root) {
     st.lastTimeAdvanceRealMs = 5000;
     assert(st.IsGamePausedLocked(4900) == true);
     assert(st.IsGamePausedLocked(5050) == false);
+
+    // 6. WrapTextWith breaks oversized single word and collapses extra spaces
+    auto measure10 = [](const std::wstring& s) { return static_cast<int>(s.size()) * 10; };
+    auto wrappedLong = core::WrapTextWith(L"ABCDEFGHIJ", 40, measure10);
+    assert(wrappedLong.size() == 3);
+    assert(wrappedLong[0] == L"ABCD" && wrappedLong[1] == L"EFGH" && wrappedLong[2] == L"IJ");
+    auto wrappedSpaces = core::WrapTextWith(L"a  b", 200, measure10);
+    assert(wrappedSpaces.size() == 1 && wrappedSpaces[0] == L"a b");
+
+    // 7. SplitSentenceClauses preserves Cyrillic lowercase abbreviations ("д.ф.н.")
+    auto cyrClauses = core::SplitSentenceClauses(L"\u0423\u0447\u0451\u043d\u044b\u0439 \u0434.\u0444.\u043d. \u0438\u0432\u0430\u043d\u043e\u0432.");
+    assert(cyrClauses.size() == 1);
+
+    // 8. LoadSubtitlesTsv rejects malformed DURATION_MS ("12abc") and defaults to 2000
+    const std::string badTsv = root + "\\_test_bad_dur.tsv";
+    {
+        std::ofstream out(badTsv, std::ios::binary);
+        assert(out.good());
+        out << "test/bad_dur\t12abc\tHello world\n";
+    }
+    subs::Database dbBad;
+    auto tsvRes = dbBad.LoadSubtitlesTsv(badTsv);
+    assert(tsvRes.has_value() && *tsvRes == 1);
+    assert(dbBad.subtitles.at("test/bad_dur").duration_ms == 2000);
+    std::remove(badTsv.c_str());
+
+    // 9. SfxGroupKey does not match "die" inside "soldier"
+    assert(st.SfxGroupKey("hgrunt/soldier_idle1") == "hgrunt/soldier_idle");
 }
 
 } // namespace

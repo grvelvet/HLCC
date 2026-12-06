@@ -9,15 +9,36 @@
 
 namespace core {
 
+namespace {
+bool HasDeathWordToken(std::string_view base, std::string_view tok) noexcept {
+    size_t pos = 0;
+    while ((pos = base.find(tok, pos)) != std::string_view::npos) {
+        bool leftOk = (pos == 0) || !std::isalpha(static_cast<unsigned char>(base[pos - 1]));
+        size_t end = pos + tok.size();
+        bool rightOk = (end >= base.size()) || !std::isalpha(static_cast<unsigned char>(base[end]));
+        if (leftOk && rightOk) return true;
+        pos = end;
+    }
+    return false;
+}
+} // namespace
+
 std::string CaptionState::SfxGroupKey(std::string_view norm) const {
-    if (size_t sl = norm.find('/'); sl != std::string_view::npos) {
-        std::string_view dir = norm.substr(0, sl);
-        if (cfg.IsCreatureSfxDir(dir)) {
-            std::string_view base = norm.substr(sl + 1);
-            if (base.contains("die") || base.contains("death")) {
-                return std::string(dir) + ":die";
+    if (size_t lastSl = norm.rfind('/'); lastSl != std::string_view::npos) {
+        size_t prevSl = (lastSl > 0) ? norm.rfind('/', lastSl - 1) : std::string_view::npos;
+        std::string_view parentDir = (prevSl == std::string_view::npos)
+            ? norm.substr(0, lastSl)
+            : norm.substr(prevSl + 1, lastSl - prevSl - 1);
+        std::string_view firstDir = norm.substr(0, norm.find('/'));
+        std::string_view matchedDir;
+        if (cfg.IsCreatureSfxDir(parentDir)) matchedDir = parentDir;
+        else if (cfg.IsCreatureSfxDir(firstDir)) matchedDir = firstDir;
+        if (!matchedDir.empty()) {
+            std::string_view base = norm.substr(lastSl + 1);
+            if (HasDeathWordToken(base, "die") || HasDeathWordToken(base, "death")) {
+                return std::string(matchedDir) + ":die";
             }
-            return std::string(dir);
+            return std::string(matchedDir);
         }
     }
     while (!norm.empty() && (std::isdigit(static_cast<unsigned char>(norm.back())) || norm.back() == '_')) {

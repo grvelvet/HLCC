@@ -33,6 +33,10 @@ std::vector<std::wstring> WrapTextWith(const std::wstring& text, int maxW, const
             i++;
             continue;
         }
+        if (text[i] == L' ') {
+            i++;
+            continue;
+        }
         size_t next = text.find_first_of(L" \n", i);
         if (next == std::wstring::npos) next = text.size();
         std::wstring word = text.substr(i, next - i);
@@ -40,9 +44,25 @@ std::vector<std::wstring> WrapTextWith(const std::wstring& text, int maxW, const
         int w = measureWidth(cand);
         if (!cur.empty() && w > maxW) {
             lines.push_back(cur);
-            cur = word;
+            cur.clear();
+            cand = word;
+            w = measureWidth(cand);
+        }
+        if (cur.empty() && maxW > 0 && w > maxW) {
+            // Hard-break oversized single word by characters so it never overflows maxW.
+            std::wstring chunk;
+            for (wchar_t ch : word) {
+                std::wstring nextChunk = chunk + ch;
+                if (!chunk.empty() && measureWidth(nextChunk) > maxW) {
+                    lines.push_back(std::move(chunk));
+                    chunk.assign(1, ch);
+                } else {
+                    chunk = std::move(nextChunk);
+                }
+            }
+            cur = std::move(chunk);
         } else {
-            cur = cand;
+            cur = std::move(cand);
         }
         i = (next < text.size() && text[next] == L' ') ? (next + 1) : next;
     }

@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 
 #include "core/caption_state.hpp"
@@ -24,8 +25,8 @@ enum HevCue {
 };
 
 struct HevRestore {
-    bool voiceEnabled = true;
-    int prevBattery = -1;
+    std::atomic<bool> voiceEnabled{true};
+    std::atomic<int> prevBattery{-1};
     int prevHealth = -1;
     ULONGLONG lastNativeHevMs = 0;
     ULONGLONG lastNativeHevEndMs = 0;

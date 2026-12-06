@@ -139,30 +139,37 @@ void HudFboScaler::CompositeScaled(const glfont::GlApi& gl, int w, int h, float 
         gl.glEnd();
     };
 
+    const float halfCap = (scale > 1.0f) ? (0.50f / scale) : 1.0f;
+    const float blSrcX1 = std::min(0.26f, halfCap);
+    const float brSrcX0 = std::max(0.76f, 1.0f - halfCap);
+    const float tlSrcX1 = std::min(0.46f, halfCap);
+    const float trSrcX0 = std::max(0.80f, 1.0f - halfCap);
+    const float mrSrcX0 = std::max(0.84f, 1.0f - halfCap);
+
     // 1. Bottom-left (Health & Armor)
-    drawRegion(0.0f,  0.85f, 0.26f, 1.0f,  0.0f,                  static_cast<float>(h), scale);
+    drawRegion(0.0f,    0.85f, blSrcX1, 1.0f,  0.0f,                  static_cast<float>(h), scale);
     // 2. Bottom-right (Ammo)
-    drawRegion(0.76f, 0.85f, 1.0f,  1.0f,  static_cast<float>(w), static_cast<float>(h), scale);
+    drawRegion(brSrcX0, 0.85f, 1.0f,    1.0f,  static_cast<float>(w), static_cast<float>(h), scale);
     // 3. Top-left (Weapon menu, chat)
-    drawRegion(0.0f,  0.0f,  0.46f, 0.30f, 0.0f,                  0.0f,                  scale);
+    drawRegion(0.0f,    0.0f,  tlSrcX1, 0.30f, 0.0f,                  0.0f,                  scale);
     // 4. Top-right (Flashlight)
-    drawRegion(0.80f, 0.0f,  1.0f,  0.20f, static_cast<float>(w), 0.0f,                  scale);
+    drawRegion(trSrcX0, 0.0f,  1.0f,    0.20f, static_cast<float>(w), 0.0f,                  scale);
     // 5. Middle-right (Pickup history): seamless strip above Bottom-right, anchored at (w, h)
     const float trY    = 0.20f * scale;
     const float mrSrcY = std::max(0.55f, 1.0f - (1.0f - trY) / scale);
     if (mrSrcY < 0.85f) {
-        drawRegion(0.84f, mrSrcY, 1.0f, 0.85f, static_cast<float>(w), static_cast<float>(h), scale);
+        drawRegion(mrSrcX0, mrSrcY, 1.0f, 0.85f, static_cast<float>(w), static_cast<float>(h), scale);
     }
 
     // 6. Remaining uncovered center/gap regions (1:1 unscaled, non-overlapping)
-    const float tlX = 0.46f * scale;
+    const float tlX = tlSrcX1 * scale;
     const float tlY = 0.30f * scale;
-    const float trX = 1.0f - 0.20f * scale;
-    const float mrX = 1.0f - 0.16f * scale;
+    const float trX = 1.0f - (1.0f - trSrcX0) * scale;
+    const float mrX = 1.0f - (1.0f - mrSrcX0) * scale;
     const float mrY = (mrSrcY < 0.85f) ? (1.0f - (1.0f - mrSrcY) * scale) : (1.0f - 0.15f * scale);
-    const float blX = 0.26f * scale;
+    const float blX = blSrcX1 * scale;
     const float blY = 1.0f - 0.15f * scale;
-    const float brX = 1.0f - 0.24f * scale;
+    const float brX = 1.0f - (1.0f - brSrcX0) * scale;
 
     auto drawUnscaled = [&](float x0, float y0, float x1, float y1) {
         if (x0 < x1 && y0 < y1) drawRegion(x0, y0, x1, y1, 0.0f, 0.0f, 1.0f);
