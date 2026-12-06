@@ -25,7 +25,11 @@ void SetLogContext(bool enabled, const std::string& exeDir) {
 void LogMsg(const char* fmt, ...) {
     std::lock_guard<std::mutex> lk(g_logMutex);
     if (!g_debugLogEnabled || g_logExeDir.empty()) return;
-    std::string logPath = g_logExeDir + "\\subtitles_debug.log";
+    std::string hlccDir = g_logExeDir + "\\hlcc";
+    DWORD attr = GetFileAttributesA(hlccDir.c_str());
+    std::string logPath = (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+        ? (hlccDir + "\\subtitles_debug.log")
+        : (g_logExeDir + "\\subtitles_debug.log");
     FILE* f = std::fopen(logPath.c_str(), g_logOpened ? "a" : "w");
     if (!f) return;
     g_logOpened = true;

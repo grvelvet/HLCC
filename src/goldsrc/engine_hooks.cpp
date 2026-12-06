@@ -753,7 +753,11 @@ void InitMod() {
     size_t sl = ep.find_last_of("\\/");
     auto& st = g_ctx.captions;
     st.exeDir = (sl != std::string::npos) ? ep.substr(0, sl) : ".";
-    st.iniPath = st.exeDir + "\\subtitles.ini";
+    std::string hlccIni = st.exeDir + "\\hlcc\\subtitles.ini";
+    DWORD iniAttr = GetFileAttributesA(hlccIni.c_str());
+    st.iniPath = (iniAttr != INVALID_FILE_ATTRIBUTES && !(iniAttr & FILE_ATTRIBUTE_DIRECTORY))
+        ? hlccIni
+        : (st.exeDir + "\\subtitles.ini");
     st.activeGameDir = core::ParseCmdlineGameDir();
 
     if (HMODULE hw = GetModuleHandleA("hw.dll")) TryHookHw(hw);

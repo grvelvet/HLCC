@@ -21,14 +21,14 @@
 **HLCC** adds customizable closed captions to the Steam GoldSrc trilogy (**Half-Life**, **Opposing Force**, and **Blue Shift**) without modifying original game files. Includes `default` and `hl2` visual styles, built-in **EN / RU** translations (plus custom `.tsv` languages), per-mod profiles, HUD scaling, and an optional 3D OpenGL flashlight.
 
 ### Installation
-1. Download `HLCC-v*-win32.zip` from **Releases** and extract it next to `hl.exe`.
+1. Download `HLCC-v*-win32.zip` from **Releases** and extract it next to `hl.exe` (only `version.dll` and the `hlcc/` folder are added to the game root).
 2. Launch the game in **OpenGL** video mode.
 3. **Linux / Steam Deck:** enable **Proton** in Steam compatibility properties and add to Launch Options:
    ```text
    WINEDLLOVERRIDES="version=n,b" %command%
    ```
 
-### Quick `subtitles.ini` Reference
+### Quick `hlcc/subtitles.ini` Reference
 Changes hot-reload in-game within ~1 second. Console commands: `subtitles_style [default|hl2]`, `subtitles_mode [full|dialogue]`, `subtitles_debug [0|1]`, `subtitles_reload`, `subtitles_clear`, `hev_voice`.
 
 | Section / Key | Description |
@@ -52,14 +52,14 @@ Architecture, building from source (`LLVM-MinGW`), mod adaptation, and translati
 **HLCC** добавляет настраиваемые субтитры в Steam-трилогию на GoldSrc (**Half-Life**, **Opposing Force** и **Blue Shift**), не затрагивая оригинальные файлы игры. В комплекте два стиля оформления (`default` и `hl2`), русский и английский переводы из коробки (плюс подключение своих `.tsv`), отдельные профили для модов, масштабирование HUD и опциональный 3D-фонарик.
 
 ### Установка
-1. Скачайте `HLCC-v*-win32.zip` из **Releases** и распакуйте в корневую папку с `hl.exe`.
+1. Скачайте `HLCC-v*-win32.zip` из **Releases** и распакуйте в корневую папку с `hl.exe` (рядом с `hl.exe` появятся только `version.dll` и папка `hlcc/`).
 2. Запускайте игру в режиме **OpenGL**.
 3. **Linux / Steam Deck:** включите **Proton** в свойствах совместимости Steam и добавьте в параметры запуска:
    ```text
    WINEDLLOVERRIDES="version=n,b" %command%
    ```
 
-### Краткая справка по `subtitles.ini`
+### Краткая справка по `hlcc/subtitles.ini`
 Настройки подхватываются в игре автоматически за ~1 секунду. Консольные команды: `subtitles_style [default|hl2]`, `subtitles_mode [full|dialogue]`, `subtitles_debug [0|1]`, `subtitles_reload`, `subtitles_clear`, `hev_voice`.
 
 | Секция / Ключ | Назначение |

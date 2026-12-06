@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <string>
 
@@ -218,6 +219,57 @@ void TestAuditRegressionCases(const std::string& root) {
 
     // 9. SfxGroupKey does not match "die" inside "soldier"
     assert(st.SfxGroupKey("hgrunt/soldier_idle1") == "hgrunt/soldier_idle");
+
+    // 10. hlcc/<mod>/ takes priority over legacy <mod>/, with fallback to <mod>/ when hlcc/<mod>/ is absent
+    namespace fs = std::filesystem;
+    const fs::path tmpRoot = fs::path(root) / "_test_hlcc_layout";
+    std::error_code ec;
+    fs::remove_all(tmpRoot, ec);
+    fs::create_directories(tmpRoot / "hlcc" / "valve");
+    fs::create_directories(tmpRoot / "valve");
+    fs::create_directories(tmpRoot / "mymod");
+    {
+        std::ofstream(tmpRoot / "valve" / "subtitles_en.tsv", std::ios::binary)
+            << "shared/line\t2000\tLegacy Valve\n";
+        std::ofstream(tmpRoot / "hlcc" / "valve" / "subtitles_en.tsv", std::ios::binary)
+            << "shared/line\t2000\tHLCC Valve\n";
+        std::ofstream(tmpRoot / "mymod" / "subtitles_en.tsv", std::ios::binary)
+            << "mod/line\t2000\tLegacy Mod\n";
+    }
+    subs::Config layoutCfg;
+    layoutCfg.ApplyLanguage("en");
+    subs::Database layoutDb;
+    layoutDb.ReloadAll(tmpRoot.string(), "mymod", layoutCfg);
+    std::string normOut;
+    const auto* eValve = layoutDb.FindSubtitle("shared/line", normOut);
+    const auto* eMod = layoutDb.FindSubtitle("mod/line", normOut);
+    assert(eValve != nullptr && eValve->text == "HLCC Valve");
+    assert(eMod != nullptr && eMod->text == "Legacy Mod");
+
+    // 11. Third-party mod with liblist.gam fallback_dir + [Mod:mymod] + hlcc/<mod>/ 3-tier inheritance
+    fs::create_directories(tmpRoot / "hlcc" / "bshift");
+    fs::create_directories(tmpRoot / "hlcc" / "mymod");
+    {
+        std::ofstream(tmpRoot / "mymod" / "liblist.gam", std::ios::binary)
+            << "game \"My Custom Mod\"\nfallback_dir \"bshift\"\n";
+        std::ofstream(tmpRoot / "hlcc" / "subtitles.ini", std::ios::binary)
+            << "[Filtering]\nlanguage = en\n[Mod:mymod]\nhud_scale = 1.75\n";
+        std::ofstream(tmpRoot / "hlcc" / "bshift" / "subtitles_en.tsv", std::ios::binary)
+            << "bshift/line\t2000\tBShift Line\n";
+        std::ofstream(tmpRoot / "hlcc" / "mymod" / "subtitles_en.tsv", std::ios::binary)
+            << "mod/line\t2000\tHLCC Mod Override\n";
+    }
+    subs::Config thirdCfg;
+    std::string thirdFb = subs::Database::ReadLiblistFallbackDir((tmpRoot / "mymod").string());
+    assert(thirdFb == "bshift");
+    assert(thirdCfg.LoadIni((tmpRoot / "hlcc" / "subtitles.ini").string(), "mymod", thirdFb).has_value());
+    assert(thirdCfg.hud_scale > 1.74f && thirdCfg.hud_scale < 1.76f);
+    subs::Database thirdDb;
+    thirdDb.ReloadAll(tmpRoot.string(), "mymod", thirdCfg);
+    assert(thirdDb.FindSubtitle("shared/line", normOut)->text == "HLCC Valve");
+    assert(thirdDb.FindSubtitle("bshift/line", normOut)->text == "BShift Line");
+    assert(thirdDb.FindSubtitle("mod/line", normOut)->text == "HLCC Mod Override");
+    fs::remove_all(tmpRoot, ec);
 }
 
 } // namespace

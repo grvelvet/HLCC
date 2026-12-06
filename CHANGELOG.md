@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.2 (2026-12-06)
+### Isolated `hlcc/` Layout & Modder Dictionary Tool
+- **Self-Contained `hlcc/` Directory**:
+  - Runtime config, debug log, and mod dictionaries now live cleanly in `hlcc/` next to `version.dll` (`hlcc/subtitles.ini`, `hlcc/subtitles_debug.log`, `hlcc/<mod_name>/subtitles_*.tsv`, `titles_*.tsv`), keeping Half-Life's `valve/`, `bshift/`, and `gearbox/` directories untouched.
+  - Preserved automatic fallback to legacy root paths (`subtitles.ini` and `<mod_name>/`) when `hlcc/` entries are absent.
+  - Updated `package_release.ps1` to stage `version.dll`, `README.md`, `LICENSE` at archive root and `subtitles.ini` + mod TSVs under `hlcc/`.
+- **Dictionary Tool (`tools/dict_tool.py`)**:
+  - Added all-in-one Python CLI for GoldSrc modders (`init`, `build` with `faster-whisper` + `--no-whisper`, `check --fix`, and `probe` with `hlcc/` support).
+- **Tests & Docs**:
+  - Added unit tests in `tests/core_tests.cpp` for `hlcc/<mod>/` priority, legacy `<mod>/` fallback, and 3-tier third-party mod inheritance (`liblist.gam` + `[Mod:<gameDir>]`).
+  - Updated `README.md`, `MODDER_GUIDE.md`, and `docs/CODE_MAP.md` to reflect the `hlcc/` layout and `tools/dict_tool.py`.
+
 ## v1.1.3 (2026-12-06)
 ### Stability, Thread-Safety & Security Fixes
 - **Core (`src/core/`)**:

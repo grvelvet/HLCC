@@ -41,12 +41,12 @@ For a file-by-file symbol index, see [docs/CODE_MAP.md](docs/CODE_MAP.md).
 ## 3. Adapting HLCC to Another GoldSrc Mod
 
 1. **Subtitles Without Recompiling**:
-   - Create `<mod_dir>/subtitles_en.tsv` (and/or `subtitles_ru.tsv`, `titles_ru.tsv`).
-   - Keep `fallback_dir=valve` in `subtitles.ini` so base Half-Life lines are inherited automatically.
-   - Use `[Mod:<gameDir>]` in `subtitles.ini` for per-mod overrides (`hud_scale`, `hud_compact_armor`, `enable_gl_flashlight`, `enable_hev`, `restore_unused_hev`, `no_occlusion_max_distance`).
+   - Create `hlcc/<mod_dir>/subtitles_en.tsv` (and/or `subtitles_ru.tsv`, `titles_ru.tsv`).
+   - Keep `fallback_dir=valve` in `hlcc/subtitles.ini` so base Half-Life lines are inherited automatically.
+   - Use `[Mod:<gameDir>]` in `hlcc/subtitles.ini` for per-mod overrides (`hud_scale`, `hud_compact_armor`, `enable_gl_flashlight`, `enable_hev`, `restore_unused_hev`, `no_occlusion_max_distance`).
    - Optionally add a `[Roles]` section (`prefix=color_name, category`) for mod-specific sound folders, or `no_occlusion_prefixes=` for scripted behind-wall scenes.
 2. **Debugging In-Game**:
-   - Set `debug_log=1` in `subtitles.ini` (or `subtitles_debug 1` in console) and check `subtitles_debug.log` next to `hl.exe` for raw/normalized sound keys, `[sfx-miss]` entries, distances, and occlusion checks.
+   - Set `debug_log=1` in `hlcc/subtitles.ini` (or `subtitles_debug 1` in console) and check `hlcc/subtitles_debug.log` for raw/normalized sound keys, `[sfx-miss]` entries, distances, and occlusion checks.
    - Console toggles (`subtitles_style`, `subtitles_mode`, `subtitles_reload`, `subtitles_clear`) apply without restarting the game.
 
 ---
@@ -70,8 +70,25 @@ For a file-by-file symbol index, see [docs/CODE_MAP.md](docs/CODE_MAP.md).
   - Spoken lines start with a speaker tag (`[Scientist]`, `[Otis]`, `[HEV]`, `[Intercom]`, etc.) used in `style=default`; SFX lines are wrapped completely in `[...]`. Role colors are matched by sound key, not tag text.
 - **`titles_<lang>.tsv`**: 2 tab-separated columns — `KEY<TAB>TEXT` (use literal `\n` for line breaks; `#` lines are comments).
 
+### Dictionary Builder & Validator (`tools/dict_tool.py`)
+Use `tools/dict_tool.py` to scaffold, generate, and validate mod dictionaries in HLCC's exact TSV format:
+```bash
+# Inspect mod sound/ files vs existing subtitles_*.tsv
+python tools/dict_tool.py probe <mod_dir>
+
+# Create starter subtitles_en.tsv, subtitles_ru.tsv, titles_ru.tsv
+python tools/dict_tool.py init hlcc/<mod_dir>
+
+# Scan sound/ or .zip, transcribe speech with Whisper, and merge into TSV (or --no-whisper for [TODO] placeholders)
+python tools/dict_tool.py build <mod_dir>/sound hlcc/<mod_dir>/subtitles_en.tsv --model base --lang en
+
+# Validate TSV columns, keys, and durations (--fix strips BOM, normalizes LF, trims trailing spaces)
+python tools/dict_tool.py check hlcc/<mod_dir> --fix
+```
+> Speech recognition (`build` without `--no-whisper`) requires `faster-whisper`, `numpy`, and `av` (for non-PCM/non-WAV audio).
+
 ### Testing a Custom Translation
-Place `subtitles_<lang>.tsv` and `titles_<lang>.tsv` in `valve/`, `bshift/`, `gearbox/`, comment out `language=auto` in `subtitles.ini`, and set the patterns under `[Files]`:
+Place `subtitles_<lang>.tsv` and `titles_<lang>.tsv` in `hlcc/valve/`, `hlcc/bshift/`, `hlcc/gearbox/`, comment out `language=auto` in `hlcc/subtitles.ini`, and set the patterns under `[Files]`:
 ```ini
 [Files]
 ; language=auto

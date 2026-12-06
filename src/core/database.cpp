@@ -157,11 +157,18 @@ void Database::ReloadAll(const std::string& exeDir, const std::string& gameDir, 
 
     auto loadDir = [&](const std::string& modName) {
         if (modName.empty()) return;
-        std::string dir = exeDir + "\\" + modName;
-        for (const auto& f : GlobDir(dir, cfg.subtitles_pattern)) {
+        std::string hlccDir = exeDir + "\\hlcc\\" + modName;
+        std::string legacyDir = exeDir + "\\" + modName;
+
+        auto hlccSubs = GlobDir(hlccDir, cfg.subtitles_pattern);
+        auto subFiles = !hlccSubs.empty() ? std::move(hlccSubs) : GlobDir(legacyDir, cfg.subtitles_pattern);
+        for (const auto& f : subFiles) {
             if (tmp.LoadSubtitlesTsv(f).has_value()) anyLoaded = true;
         }
-        for (const auto& f : GlobDir(dir, cfg.titles_pattern)) {
+
+        auto hlccTitles = GlobDir(hlccDir, cfg.titles_pattern);
+        auto titleFiles = !hlccTitles.empty() ? std::move(hlccTitles) : GlobDir(legacyDir, cfg.titles_pattern);
+        for (const auto& f : titleFiles) {
             if (tmp.LoadTitlesTsv(f).has_value()) anyLoaded = true;
         }
     };
