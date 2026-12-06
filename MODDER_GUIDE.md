@@ -15,6 +15,8 @@ HLCC compiles as a 32-bit `version.dll` proxy placed next to `hl.exe`, split int
 | **`goldsrc/`** | Engine ABI, x86 inline hooks (`hw.dll`, `client.dll`, `opengl32.dll`), sound filtering/attenuation/occlusion, HEV cue restoration, and console commands. |
 | **`proxy/`** | Thin `version.dll` forwarder to `%SystemRoot%\System32\version.dll` that starts `goldsrc::InitMod()`. |
 
+For a file-by-file symbol index, see [docs/CODE_MAP.md](docs/CODE_MAP.md).
+
 ---
 
 ## 2. Building, Testing & Packaging
