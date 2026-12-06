@@ -119,7 +119,7 @@ struct CaptionState {
     void ClearBuffersLocked();
     size_t DropForChannelLocked(int entnum, int channel, const std::string* keyFilter, bool fadeOut = false);
     bool IsGamePausedLocked(ULONGLONG nowRealMs) const noexcept;
-    void ReloadAllFromDisk(bool reloadDb);
+    bool ReloadAllFromDisk(bool reloadDb);
     void CheckIniHotReload();
 };
 

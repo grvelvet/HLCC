@@ -43,6 +43,8 @@ struct FboApi {
 
 class HudFboScaler {
 public:
+    ~HudFboScaler();
+    void Destroy(const glfont::GlApi& gl) noexcept;
     bool BeginCapture(const glfont::GlApi& gl, HGLRC ctx, int w, int h);
     void EndCapture();
     bool IsCapturing() const noexcept { return capturing_; }
@@ -55,6 +57,8 @@ private:
 
     FboApi api_{};
     HGLRC ctx_ = nullptr;
+    HGLRC(WINAPI* getCurrentContext_)() = nullptr;
+    void(APIENTRY* deleteTextures_)(glfont::GlApi::GLsizei, const glfont::GlApi::GLuint*) = nullptr;
     unsigned int fbo_ = 0;
     unsigned int tex_ = 0;
     int texW_ = 0;

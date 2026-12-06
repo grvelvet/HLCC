@@ -35,6 +35,32 @@ bool FboApi::EnsureLoaded(const glfont::GlApi& gl) {
     return ok;
 }
 
+HudFboScaler::~HudFboScaler() {
+    if (getCurrentContext_ && getCurrentContext_() == ctx_) {
+        if (fbo_ && api_.glDeleteFramebuffers) {
+            api_.glDeleteFramebuffers(1, &fbo_);
+            fbo_ = 0;
+        }
+        if (tex_ && deleteTextures_) {
+            deleteTextures_(1, &tex_);
+            tex_ = 0;
+        }
+    }
+}
+
+void HudFboScaler::Destroy(const glfont::GlApi& gl) noexcept {
+    if (gl.wglGetCurrentContext && gl.wglGetCurrentContext() == ctx_) {
+        if (fbo_ && api_.glDeleteFramebuffers) api_.glDeleteFramebuffers(1, &fbo_);
+        if (tex_ && gl.glDeleteTextures) gl.glDeleteTextures(1, &tex_);
+    }
+    fbo_ = 0;
+    tex_ = 0;
+    texW_ = 0;
+    texH_ = 0;
+    ctx_ = nullptr;
+    capturing_ = false;
+}
+
 bool HudFboScaler::BeginCapture(const glfont::GlApi& gl, HGLRC ctx, int w, int h) {
     if (w <= 0 || h <= 0 || !ctx) return false;
     if (!api_.EnsureLoaded(gl)) return false;
@@ -69,6 +95,10 @@ void HudFboScaler::CompositeScaled(const glfont::GlApi& gl, int w, int h, float 
     gl.glPushClientAttrib(glfont::GlApi::kClientAllAttribBits);
 
     if (gl.glActiveTextureARB) {
+        for (int u = 1; u <= 3; ++u) {
+            gl.glActiveTextureARB(glfont::GlApi::kTexture0 + static_cast<unsigned int>(u));
+            gl.glDisable(glfont::GlApi::kTexture2D);
+        }
         gl.glActiveTextureARB(glfont::GlApi::kTexture0);
     }
     gl.glDisable(glfont::GlApi::kDepthTest);
@@ -162,6 +192,8 @@ void HudFboScaler::CompositeScaled(const glfont::GlApi& gl, int w, int h, float 
 bool HudFboScaler::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, int h) {
     if (ctx != ctx_) {
         ctx_ = ctx;
+        getCurrentContext_ = gl.wglGetCurrentContext;
+        deleteTextures_ = gl.glDeleteTextures;
         fbo_ = 0;
         tex_ = 0;
         texW_ = 0;
@@ -171,8 +203,11 @@ bool HudFboScaler::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, in
     if (failed_) return false;
     if (texW_ == w && texH_ == h && fbo_ != 0 && tex_ != 0) return true;
 
-    if (tex_) gl.glDeleteTextures(1, &tex_);
-    if (fbo_) api_.glDeleteFramebuffers(1, &fbo_);
+    if (tex_) { gl.glDeleteTextures(1, &tex_); tex_ = 0; }
+    if (fbo_) { api_.glDeleteFramebuffers(1, &fbo_); fbo_ = 0; }
+
+    gl.glPushAttrib(glfont::GlApi::kTextureBit);
+    if (gl.glActiveTextureARB) gl.glActiveTextureARB(glfont::GlApi::kTexture0);
 
     gl.glGenTextures(1, &tex_);
     gl.glBindTexture(glfont::GlApi::kTexture2D, tex_);
@@ -182,7 +217,8 @@ bool HudFboScaler::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, in
     gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapT, FboApi::kClampToEdge);
     gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, glfont::GlApi::kRgba, w, h, 0,
                     glfont::GlApi::kRgba, glfont::GlApi::kUnsignedByte, nullptr);
-    gl.glBindTexture(glfont::GlApi::kTexture2D, 0);
+
+    gl.glPopAttrib();
 
     int prev = 0;
     api_.glGetIntegerv(FboApi::kFramebufferBinding, &prev);
@@ -194,6 +230,8 @@ bool HudFboScaler::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, in
     api_.glBindFramebuffer(FboApi::kFramebuffer, static_cast<unsigned int>(prev));
     if (status != FboApi::kFramebufferComplete) {
         core::LogMsg("[hud-fbo] FBO incomplete: 0x%X", status);
+        if (fbo_) { api_.glDeleteFramebuffers(1, &fbo_); fbo_ = 0; }
+        if (tex_) { gl.glDeleteTextures(1, &tex_); tex_ = 0; }
         failed_ = true;
         return false;
     }

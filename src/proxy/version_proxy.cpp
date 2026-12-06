@@ -1,16 +1,20 @@
 #include <windows.h>
 
 static HMODULE g_sysVersion = nullptr;
+static INIT_ONCE g_sysVersionOnce = INIT_ONCE_STATIC_INIT;
+
+static BOOL CALLBACK InitSysVersionCallback(PINIT_ONCE, PVOID, PVOID*) {
+    wchar_t sysDir[MAX_PATH]{};
+    UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
+    if (len > 0 && len + 12 < MAX_PATH) {
+        lstrcatW(sysDir, L"\\version.dll");
+        g_sysVersion = LoadLibraryW(sysDir);
+    }
+    return TRUE;
+}
 
 static HMODULE GetSysVersion() {
-    if (!g_sysVersion) {
-        char sysDir[MAX_PATH];
-        UINT len = GetSystemDirectoryA(sysDir, MAX_PATH);
-        if (len > 0 && len + 13 < MAX_PATH) {
-            lstrcatA(sysDir, "\\version.dll");
-            g_sysVersion = LoadLibraryA(sysDir);
-        }
-    }
+    InitOnceExecuteOnce(&g_sysVersionOnce, InitSysVersionCallback, nullptr, nullptr);
     return g_sysVersion;
 }
 

@@ -67,6 +67,8 @@ struct GlApi {
     static constexpr GLenum kUnpackSkipRows = 0x0CF3;
     static constexpr GLenum kUnpackSkipPixels = 0x0CF4;
     static constexpr GLenum kTexture0 = 0x84C0;
+    static constexpr GLenum kCurrentProgram = 0x8B8D;
+    static constexpr GLbitfield kTextureBit = 0x00040000;
     static constexpr GLbitfield kAllAttribBits = 0x000FFFFF;
     static constexpr GLbitfield kClientAllAttribBits = 0xFFFFFFFF;
 
@@ -102,7 +104,9 @@ struct GlApi {
     void(APIENTRY* glColor4ub)(GLubyte, GLubyte, GLubyte, GLubyte) = nullptr;
     void(APIENTRY* glTexCoord2f)(GLfloat, GLfloat) = nullptr;
     void(APIENTRY* glVertex2f)(GLfloat, GLfloat) = nullptr;
+    void(APIENTRY* glGetIntegerv)(GLenum, GLint*) = nullptr;
     void(APIENTRY* glActiveTextureARB)(GLenum) = nullptr;
+    void(APIENTRY* glUseProgram)(GLuint) = nullptr;
 
     bool loaded = false;
 
@@ -153,6 +157,8 @@ private:
     int scratchH_ = 0;
 
     HGLRC ctx_ = nullptr;
+    HGLRC(WINAPI* getCurrentContext_)() = nullptr;
+    void(APIENTRY* deleteTextures_)(GlApi::GLsizei, const GlApi::GLuint*) = nullptr;
     std::wstring face_;
     int tall_ = 0;
     bool italic_ = false;

@@ -42,6 +42,7 @@ std::expected<void, std::string> GlApi::Load() {
     glColor4ub = reinterpret_cast<decltype(glColor4ub)>(gp("glColor4ub"));
     glTexCoord2f = reinterpret_cast<decltype(glTexCoord2f)>(gp("glTexCoord2f"));
     glVertex2f = reinterpret_cast<decltype(glVertex2f)>(gp("glVertex2f"));
+    glGetIntegerv = reinterpret_cast<decltype(glGetIntegerv)>(gp("glGetIntegerv"));
 
     loaded = (wglGetCurrentContext && glGenTextures && glBindTexture && glTexImage2D &&
               glTexSubImage2D && glPushAttrib && glPopAttrib && glPushClientAttrib &&
@@ -59,9 +60,23 @@ void GlApi::ResolveExtensions() {
                 reinterpret_cast<void*>(wglGetProcAddress("glActiveTexture")));
         }
     }
+    if (!glUseProgram && wglGetProcAddress) {
+        glUseProgram = reinterpret_cast<decltype(glUseProgram)>(
+            reinterpret_cast<void*>(wglGetProcAddress("glUseProgram")));
+        if (!glUseProgram) {
+            glUseProgram = reinterpret_cast<decltype(glUseProgram)>(
+                reinterpret_cast<void*>(wglGetProcAddress("glUseProgramObjectARB")));
+        }
+    }
 }
 
-FontAtlas::~FontAtlas() { DestroyGdi(); }
+FontAtlas::~FontAtlas() {
+    if (tex_ && deleteTextures_ && getCurrentContext_ && getCurrentContext_() == ctx_) {
+        deleteTextures_(1, &tex_);
+        tex_ = 0;
+    }
+    DestroyGdi();
+}
 
 std::expected<void, std::string> FontAtlas::EnsureReady(GlApi& gl, HGLRC ctx, const std::wstring& faceName, int tall,
                                                         bool italic, bool bold) {
@@ -78,6 +93,8 @@ std::expected<void, std::string> FontAtlas::EnsureReady(GlApi& gl, HGLRC ctx, co
     }
     tex_ = 0;
     ctx_ = ctx;
+    getCurrentContext_ = gl.wglGetCurrentContext;
+    deleteTextures_ = gl.glDeleteTextures;
     face_ = faceName;
     tall_ = tall;
     italic_ = italic;

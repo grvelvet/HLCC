@@ -1,0 +1,33 @@
+# Changelog
+
+## v1.1.3 (2026-12-06)
+### Stability, Thread-Safety & Security Fixes
+- **Core (`src/core/`)**:
+  - Synchronized `CheckIniHotReload` (`lastIniCheckTick`, `iniMtime`, `iniPath`) with `SRWLOCK`; `ReloadAllFromDisk` now returns `bool` and only advances `iniMtime` on successful load.
+  - Made `Config::LoadIni` and `Database::ReloadAll` transactional (parse into temporaries and swap only on success) so transient file locks during hot-reload never wipe active settings or subtitles.
+  - Added UTF-8 BOM stripping on the first INI line (`[Filtering]`), strict end-pointer validation in `ParseInt`/`ParseFloat`, and `std::isfinite` checks to reject `NaN`/`Inf`.
+  - Synchronized `SetLogContext` and `LogMsg` with `std::mutex`.
+  - Fixed `DropForChannelLocked` (`lastCapKey` reset and page trimming on `fadeOut`), unsigned underflow in `IsGamePausedLocked`, and speaker-prefix duplication in `AppendSubClausesFitting`.
+- **Render (`src/render/`)**:
+  - Preserved and restored `GL_CURRENT_PROGRAM` (`glUseProgram(0)`) and moved font atlas `EnsureReady` inside `glPushAttrib`/`glPushClientAttrib` in `OverlayRenderer::Render`.
+  - Disabled `GL_TEXTURE_2D` on texture units `1..3` in `HudFboScaler::CompositeScaled` and cleaned up `tex_`/`fbo_` on incomplete FBOs.
+  - Added GL resource cleanup destructors (`~FontAtlas`, `~HudFboScaler`/`Destroy`, `~GlFlashlight`/`Destroy`), bounded `glGetError()` reset loops, guarded GLSL normal `normalize(cross(...))` against zero-length vectors, and added `GL_SAMPLES == 0` / `glReadBuffer(GL_BACK)` checks in `GlFlashlight`.
+- **GoldSrc & Proxy (`src/goldsrc/`, `src/proxy/`)**:
+  - Expanded `InsnLen32` prefix/opcode decoding (`F0`/`26`/`36`, `0x66` `imm16`, `F6`/`F7`, `69`/`6B`/`80`/`C6`, `0x0F` table), relocated all `rel32` branches in `InstallInlineHook` (rejecting short `rel8` prologues), and hardened `FindFunctionByStringXref` PE section bounds and backward scan.
+  - Synchronized `GetSysVersion()` with `InitOnceExecuteOnce` (`GetSystemDirectoryW` + `LoadLibraryW`) and deferred heavy INI/TSV loading out of `DllMain` (`OS Loader Lock`) into `EnsureModDataLoaded()`.
+  - Protected `cfg`, `activeGameDir`, and `db` accesses in `engine_hooks.cpp` with `SRWLOCK`, reset all `client.dll`-dependent `orig*` pointers on reload, and bounded `FindClientEngfuncs` to `SizeOfImage`.
+  - Fixed `ProbeWavDurationMs` skipping `0`-byte chunks (`adv == 8`) and added `VirtualQuery` readability checks (`IsReadablePtr`) in `GetEntityModelName`.
+- **Tests (`tests/core_tests.cpp`)**:
+  - Added regression tests for UTF-8 BOM INI headers, `ParseFloat("NaN")`/`"inf"`/`"1.5abc"`, `ParseInt("10px")`, failed reload preservation, and `IsGamePausedLocked` underflow.
+
+## v1.1.2
+- `fix(release): reliably resolve git tag in package_release.ps1`
+
+## v1.1.1
+- `captions_mode=full|dialogue`, updated `README.md` / `MODDER_GUIDE.md`, MIT `LICENSE`.
+
+## v1.1
+- Modular architecture (`core/` ← `render/` ← `goldsrc/` ← `proxy/`), perceived-volume + occlusion filter, context HL2 speakers, expanded SFX.
+
+## v1.0c / v1.0b / v1.0
+- Initial release baseline for Half-Life, Blue Shift, and Opposing Force, `hl2` style, and release packaging.

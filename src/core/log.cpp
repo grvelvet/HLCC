@@ -5,21 +5,25 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 namespace core {
 
 namespace {
+std::mutex g_logMutex;
 bool g_debugLogEnabled = false;
 std::string g_logExeDir;
 bool g_logOpened = false;
 } // namespace
 
 void SetLogContext(bool enabled, const std::string& exeDir) {
+    std::lock_guard<std::mutex> lk(g_logMutex);
     g_debugLogEnabled = enabled;
     g_logExeDir = exeDir;
 }
 
 void LogMsg(const char* fmt, ...) {
+    std::lock_guard<std::mutex> lk(g_logMutex);
     if (!g_debugLogEnabled || g_logExeDir.empty()) return;
     std::string logPath = g_logExeDir + "\\subtitles_debug.log";
     FILE* f = std::fopen(logPath.c_str(), g_logOpened ? "a" : "w");

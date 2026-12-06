@@ -42,13 +42,26 @@ bool TraceHeightClear(event_api_t* ev, const float* origin, float zOff, int flag
     return tr.fraction >= 0.92f;
 }
 
+bool IsReadablePtr(const void* p, size_t bytes) noexcept {
+    uintptr_t addr = reinterpret_cast<uintptr_t>(p);
+    if (addr < 0x10000) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    if ((mbi.Protect & kReadMask) == 0 || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
+    uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    return addr + bytes <= regionEnd;
+}
+
 // cl_entity_t::model is at +0x0B94 and model_t::name is char[64] at +0x0000 in GoldSrc x86.
 std::string GetEntityModelName(int entnum) {
     if (entnum <= 0 || !g_ctx.engfuncs || !g_ctx.engfuncs->GetEntityByIndex) return {};
     const void* ent = g_ctx.engfuncs->GetEntityByIndex(entnum);
-    if (!ent || reinterpret_cast<uintptr_t>(ent) < 0x10000) return {};
+    if (!IsReadablePtr(static_cast<const uint8_t*>(ent) + 0x0B94, sizeof(const char*))) return {};
     const char* mdl = *reinterpret_cast<const char* const*>(static_cast<const uint8_t*>(ent) + 0x0B94);
-    if (!mdl || reinterpret_cast<uintptr_t>(mdl) < 0x10000) return {};
+    if (!IsReadablePtr(mdl, 1)) return {};
     size_t len = ::strnlen(mdl, 64);
     return subs::Config::Lower(std::string_view(mdl, len));
 }
@@ -150,7 +163,7 @@ uint32_t ProbeWavDurationMs(const char* rawSfxName) {
                 }
                 if (chunkSize > static_cast<uint32_t>(len - (pos + 8))) break;
                 int adv = 8 + static_cast<int>(chunkSize) + static_cast<int>(chunkSize & 1u);
-                if (adv <= 8) break;
+                if (adv < 8 || pos > len - adv) break;
                 pos += adv;
             }
             if (avgBytesPerSec > 0 && dataBytes > 0) {

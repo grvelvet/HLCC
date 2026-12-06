@@ -149,14 +149,18 @@ std::string Database::ReadLiblistFallbackDir(const std::string& dir) {
 }
 
 void Database::ReloadAll(const std::string& exeDir, const std::string& gameDir, const Config& cfg) {
-    subtitles.clear();
-    titles.clear();
+    Database tmp;
+    bool anyLoaded = false;
 
     auto loadDir = [&](const std::string& modName) {
         if (modName.empty()) return;
         std::string dir = exeDir + "\\" + modName;
-        for (const auto& f : GlobDir(dir, cfg.subtitles_pattern)) (void)LoadSubtitlesTsv(f);
-        for (const auto& f : GlobDir(dir, cfg.titles_pattern)) (void)LoadTitlesTsv(f);
+        for (const auto& f : GlobDir(dir, cfg.subtitles_pattern)) {
+            if (tmp.LoadSubtitlesTsv(f).has_value()) anyLoaded = true;
+        }
+        for (const auto& f : GlobDir(dir, cfg.titles_pattern)) {
+            if (tmp.LoadTitlesTsv(f).has_value()) anyLoaded = true;
+        }
     };
 
     std::string baseFallback = Config::Lower(cfg.fallback_dir);
@@ -170,6 +174,11 @@ void Database::ReloadAll(const std::string& exeDir, const std::string& gameDir, 
             loadDir(libFallback);
         }
         loadDir(gameDir);
+    }
+
+    if (anyLoaded) {
+        subtitles.swap(tmp.subtitles);
+        titles.swap(tmp.titles);
     }
 }
 

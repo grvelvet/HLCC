@@ -148,6 +148,50 @@ void TestStopFadeCooldownsAndEviction(const std::string& root) {
     assert(core::SelectEvictionIndex(st.captions) == 1); // SFX_DANGER evicted over VOX & newest SFX
 }
 
+void TestAuditRegressionCases(const std::string& root) {
+    // 1. ParseFloat rejects NaN/Inf/trailing garbage; ParseInt rejects trailing garbage
+    assert(subs::Config::ParseFloat("NaN", 0.5f) == 0.5f);
+    assert(subs::Config::ParseFloat("inf", 0.5f) == 0.5f);
+    assert(subs::Config::ParseFloat("1.5abc", 0.5f) == 0.5f);
+    assert(subs::Config::ParseInt("10px", 42) == 42);
+
+    // 2. UTF-8 BOM on first INI section does not drop [Filtering]
+    const std::string bomIni = root + "\\_test_bom_subtitles.ini";
+    {
+        std::ofstream out(bomIni, std::ios::binary);
+        assert(out.good());
+        out << "\xEF\xBB\xBF[Filtering]\nmax_distance = 1234\nmin_volume = NaN\n";
+    }
+    subs::Config cfgBom;
+    assert(cfgBom.LoadIni(bomIni, "valve", "").has_value());
+    assert(cfgBom.max_distance > 1233.0f && cfgBom.max_distance < 1235.0f);
+    assert(cfgBom.min_volume > 0.09f && cfgBom.min_volume < 0.11f);
+    std::remove(bomIni.c_str());
+
+    // 3. Failed LoadIni preserves previously loaded Config
+    assert(!cfgBom.LoadIni(root + "\\_nonexistent_hlcc_test.ini", "valve", "").has_value());
+    assert(cfgBom.max_distance > 1233.0f && cfgBom.max_distance < 1235.0f);
+
+    // 4. Failed Database::ReloadAll preserves previously loaded subtitles and titles
+    subs::Config cfg;
+    assert(cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value());
+    subs::Database db;
+    db.ReloadAll(root, "valve", cfg);
+    const size_t prevSubs = db.subtitles.size();
+    const size_t prevTitles = db.titles.size();
+    assert(prevSubs > 0 && prevTitles > 0);
+    db.ReloadAll(root + "\\_nonexistent_dir", "valve", cfg);
+    assert(db.subtitles.size() == prevSubs);
+    assert(db.titles.size() == prevTitles);
+
+    // 5. IsGamePausedLocked handles nowRealMs < lastHudRedrawRealMs without unsigned underflow
+    core::CaptionState st;
+    st.lastHudRedrawRealMs = 5000;
+    st.lastTimeAdvanceRealMs = 5000;
+    assert(st.IsGamePausedLocked(4900) == true);
+    assert(st.IsGamePausedLocked(5050) == false);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -156,6 +200,7 @@ int main(int argc, char** argv) {
     TestDatabaseAndLayout(root);
     TestAllyEnemyColors(root);
     TestStopFadeCooldownsAndEviction(root);
+    TestAuditRegressionCases(root);
     std::printf("ALL HLCC CORE TESTS PASSED\n");
     return 0;
 }

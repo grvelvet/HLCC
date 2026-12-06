@@ -107,16 +107,25 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
     int tall = (cfg.font_size > 0) ? cfg.font_size : std::max(14, (screenH * 20) / 1080);
     std::wstring face = core::Utf8ToWide(cfg.font_name);
     if (face.empty()) face = L"Tahoma";
+
+    gl.glPushAttrib(glfont::GlApi::kAllAttribBits);
+    gl.glPushClientAttrib(glfont::GlApi::kClientAllAttribBits);
+
     if (auto res = atlas_.EnsureReady(gl, ctx, face, tall, false, false); !res) {
         core::LogMsg("[gl] atlas_ failed: %s", res.error().c_str());
+        gl.glPopClientAttrib();
+        gl.glPopAttrib();
         ReleaseSRWLockExclusive(&state.lock);
         return;
     }
     bool voxReady = voxAtlas_.EnsureReady(gl, ctx, L"Tahoma", tall, true, false).has_value();
     bool speakerReady = speakerAtlas_.EnsureReady(gl, ctx, face, tall, false, true).has_value();
 
-    gl.glPushAttrib(glfont::GlApi::kAllAttribBits);
-    gl.glPushClientAttrib(glfont::GlApi::kClientAllAttribBits);
+    glfont::GlApi::GLint prevProg = 0;
+    if (gl.glGetIntegerv && gl.glUseProgram) {
+        gl.glGetIntegerv(glfont::GlApi::kCurrentProgram, &prevProg);
+        if (prevProg != 0) gl.glUseProgram(0);
+    }
 
     if (gl.glActiveTextureARB) {
         for (int u = 1; u <= 3; ++u) {
@@ -360,6 +369,9 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
     gl.glPopMatrix();
     gl.glPopClientAttrib();
     gl.glPopAttrib();
+    if (prevProg != 0 && gl.glUseProgram) {
+        gl.glUseProgram(static_cast<glfont::GlApi::GLuint>(prevProg));
+    }
 
     ReleaseSRWLockExclusive(&state.lock);
 }

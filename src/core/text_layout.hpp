@@ -82,8 +82,12 @@ void AppendSubClausesFitting(const std::wstring& prefix, const std::wstring& cla
             } else {
                 // Fallback: split by words into maxLines chunks.
                 std::vector<std::wstring> lines = WrapTextWith(prefix + p, maxW, measureWidth);
-                if (!prefix.empty() && !lines.empty() && lines[0].rfind(prefix, 0) == 0) {
-                    lines[0] = lines[0].substr(prefix.size());
+                if (!prefix.empty() && !lines.empty()) {
+                    if (lines[0].rfind(prefix, 0) == 0) {
+                        lines[0] = lines[0].substr(prefix.size());
+                    } else {
+                        lines = WrapTextWith(p, maxW, measureWidth);
+                    }
                 }
                 for (size_t i = 0; i < lines.size(); i += static_cast<size_t>(maxLines)) {
                     std::wstring chunk;
@@ -100,8 +104,12 @@ void AppendSubClausesFitting(const std::wstring& prefix, const std::wstring& cla
 
     // Fallback: word-level chunking.
     std::vector<std::wstring> lines = WrapTextWith(prefix + clause, maxW, measureWidth);
-    if (!prefix.empty() && !lines.empty() && lines[0].rfind(prefix, 0) == 0) {
-        lines[0] = lines[0].substr(prefix.size());
+    if (!prefix.empty() && !lines.empty()) {
+        if (lines[0].rfind(prefix, 0) == 0) {
+            lines[0] = lines[0].substr(prefix.size());
+        } else {
+            lines = WrapTextWith(clause, maxW, measureWidth);
+        }
     }
     for (size_t i = 0; i < lines.size(); i += static_cast<size_t>(maxLines)) {
         std::wstring chunk;

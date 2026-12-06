@@ -25,17 +25,43 @@ struct HookGuard {
     ~HookGuard() { if (g_hookCsInit) LeaveCriticalSection(&g_hookCs); }
 };
 
+INIT_ONCE g_modDataOnce = INIT_ONCE_STATIC_INIT;
+
+BOOL CALLBACK LoadModDataOnce(PINIT_ONCE, PVOID, PVOID*) {
+    auto& st = g_ctx.captions;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExA(st.iniPath.c_str(), GetFileExInfoStandard, &fad)) {
+        AcquireSRWLockExclusive(&st.lock);
+        st.iniMtime = fad.ftLastWriteTime;
+        ReleaseSRWLockExclusive(&st.lock);
+    }
+    st.ReloadAllFromDisk(true);
+    return TRUE;
+}
+
+void EnsureModDataLoaded() {
+    InitOnceExecuteOnce(&g_modDataOnce, LoadModDataOnce, nullptr, nullptr);
+}
+
 void __cdecl Cmd_SubtitlesReload() {
+    EnsureModDataLoaded();
     if (g_ctx.engfuncs && g_ctx.engfuncs->pfnGetGameDirectory) {
         const char* gd = g_ctx.engfuncs->pfnGetGameDirectory();
-        if (gd && *gd) g_ctx.captions.activeGameDir = gd;
+        if (gd && *gd) {
+            AcquireSRWLockExclusive(&g_ctx.captions.lock);
+            g_ctx.captions.activeGameDir = gd;
+            ReleaseSRWLockExclusive(&g_ctx.captions.lock);
+        }
     }
     g_ctx.captions.ReloadAllFromDisk(true);
     if (g_ctx.engfuncs && g_ctx.engfuncs->Con_Printf) {
+        AcquireSRWLockShared(&g_ctx.captions.lock);
+        std::string gdCopy = g_ctx.captions.activeGameDir;
+        unsigned subCount = static_cast<unsigned>(g_ctx.captions.db.subtitles.size());
+        unsigned titleCount = static_cast<unsigned>(g_ctx.captions.db.titles.size());
+        ReleaseSRWLockShared(&g_ctx.captions.lock);
         g_ctx.engfuncs->Con_Printf("[Subtitles] Reloaded (%s): %u captions, %u titles.\n",
-                                   g_ctx.captions.activeGameDir.c_str(),
-                                   static_cast<unsigned>(g_ctx.captions.db.subtitles.size()),
-                                   static_cast<unsigned>(g_ctx.captions.db.titles.size()));
+                                   gdCopy.c_str(), subCount, titleCount);
     }
 }
 
@@ -138,25 +164,31 @@ void __cdecl Cmd_SubtitlesDebug() {
 }
 
 BOOL WINAPI Hook_WglSwapBuffers(HDC hdc) {
+    EnsureModDataLoaded();
     if (g_ctx.hudFboCapturedThisFrame && g_ctx.screenW > 0 && g_ctx.screenH > 0 && g_ctx.gl.Load().has_value()) {
         g_ctx.hudFboCapturedThisFrame = false;
-        g_ctx.hudFbo.CompositeScaled(g_ctx.gl, g_ctx.screenW, g_ctx.screenH, g_ctx.captions.cfg.hud_scale);
+        AcquireSRWLockShared(&g_ctx.captions.lock);
+        float hudScale = g_ctx.captions.cfg.hud_scale;
+        ReleaseSRWLockShared(&g_ctx.captions.lock);
+        g_ctx.hudFbo.CompositeScaled(g_ctx.gl, g_ctx.screenW, g_ctx.screenH, hudScale);
     }
     g_ctx.overlay.Render(g_ctx.gl, g_ctx.captions, g_ctx.screenW, g_ctx.screenH);
     return g_ctx.origWglSwapBuffers ? g_ctx.origWglSwapBuffers(hdc) : TRUE;
 }
 
 int __cdecl Hook_HUD_Redraw(float time, int intermission) {
+    EnsureModDataLoaded();
     auto& st = g_ctx.captions;
-    if (st.cfg.enable_gl_flashlight && !intermission && g_ctx.screenW > 0 && g_ctx.screenH > 0 && g_ctx.gl.Load().has_value()) {
+    AcquireSRWLockShared(&st.lock);
+    bool cfgFlash = st.cfg.enable_gl_flashlight;
+    float cfgHudScale = st.cfg.hud_scale;
+    float cfgIntensity = st.cfg.gl_flashlight_intensity;
+    bool flashActive = cfgFlash && !st.IsGamePausedLocked(GetTickCount64()) && g_ctx.IsFlashlightActiveLocked();
+    ReleaseSRWLockShared(&st.lock);
+
+    if (flashActive && !intermission && g_ctx.screenW > 0 && g_ctx.screenH > 0 && g_ctx.gl.Load().has_value()) {
         if (HGLRC ctx = g_ctx.gl.wglGetCurrentContext()) {
-            AcquireSRWLockShared(&st.lock);
-            bool active = !st.IsGamePausedLocked(GetTickCount64()) && g_ctx.IsFlashlightActiveLocked();
-            float intensity = st.cfg.gl_flashlight_intensity;
-            ReleaseSRWLockShared(&st.lock);
-            if (active) {
-                g_ctx.glFlashlight.Render(g_ctx.gl, ctx, g_ctx.screenW, g_ctx.screenH, intensity);
-            }
+            g_ctx.glFlashlight.Render(g_ctx.gl, ctx, g_ctx.screenW, g_ctx.screenH, cfgIntensity);
         }
     }
     g_ctx.prevHealthMaxX = g_ctx.curHealthMaxX;
@@ -164,7 +196,7 @@ int __cdecl Hook_HUD_Redraw(float time, int intermission) {
     g_ctx.curHealthMaxX = 0;
     g_ctx.curArmorMinX = 100000;
 
-    bool useFbo = !intermission && st.cfg.hud_scale > 1.01f &&
+    bool useFbo = !intermission && cfgHudScale > 1.01f &&
                   g_ctx.screenW >= 800 && g_ctx.screenH >= 600 && g_ctx.gl.Load().has_value();
     bool captured = false;
     if (useFbo) {
@@ -380,7 +412,11 @@ void __cdecl Hook_SPR_Set(int hPic, int r, int g, int b) {
 }
 
 int CompactHudAdjustX(int x, int y, int approxW, bool isHudElem) {
-    if (!isHudElem || !g_ctx.captions.cfg.hud_compact_armor) return x;
+    if (!isHudElem) return x;
+    AcquireSRWLockShared(&g_ctx.captions.lock);
+    bool compactArmor = g_ctx.captions.cfg.hud_compact_armor;
+    ReleaseSRWLockShared(&g_ctx.captions.lock);
+    if (!compactArmor) return x;
     if (g_ctx.screenW < 800 || g_ctx.screenH <= 0) return x;
     if (y < g_ctx.screenH - 80 || x < 0 || x >= g_ctx.screenW / 2) return x;
 
@@ -520,15 +556,7 @@ void HookClientEngfuncs(cl_enginefunc_t* eng) {
 }
 
 cl_enginefunc_t* FindClientEngfuncs(HMODULE cl, void* pInit) {
-    if (!pInit) return nullptr;
-    std::span<const uint8_t> code{static_cast<const uint8_t*>(pInit), 160};
-    for (size_t i = 0; i + 6 < std::min<size_t>(code.size(), 64); ++i) {
-        if (code[i] == 0xBF && code[i + 5] == 0xF3 && code[i + 6] == 0xA5) {
-            uintptr_t addr = hook::ReadUnaligned<uintptr_t>(code.subspan(i + 1, sizeof(uintptr_t)));
-            if (addr > 0x10000) return reinterpret_cast<cl_enginefunc_t*>(addr);
-        }
-    }
-    if (!cl) return nullptr;
+    if (!cl || !pInit) return nullptr;
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(cl);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
     auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
@@ -536,6 +564,16 @@ cl_enginefunc_t* FindClientEngfuncs(HMODULE cl, void* pInit) {
     if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
     uintptr_t base = reinterpret_cast<uintptr_t>(cl);
     uintptr_t end  = base + nt->OptionalHeader.SizeOfImage;
+    uintptr_t pAddr = reinterpret_cast<uintptr_t>(pInit);
+    if (pAddr < base || pAddr >= end) return nullptr;
+    size_t maxScan = std::min<size_t>(160, static_cast<size_t>(end - pAddr));
+    std::span<const uint8_t> code{static_cast<const uint8_t*>(pInit), maxScan};
+    for (size_t i = 0; i + 6 < std::min<size_t>(code.size(), 64); ++i) {
+        if (code[i] == 0xBF && code[i + 5] == 0xF3 && code[i + 6] == 0xA5) {
+            uintptr_t addr = hook::ReadUnaligned<uintptr_t>(code.subspan(i + 1, sizeof(uintptr_t)));
+            if (addr > 0x10000) return reinterpret_cast<cl_enginefunc_t*>(addr);
+        }
+    }
     for (size_t i = 0; i + 5 <= code.size(); ++i) {
         uint8_t op = code[i];
         if (op == 0x68 || (op >= 0xB8 && op <= 0xBF)) {
@@ -552,11 +590,19 @@ cl_enginefunc_t* FindClientEngfuncs(HMODULE cl, void* pInit) {
 }
 
 int __cdecl Hook_Initialize(cl_enginefunc_t* pEnginefuncs, int iVersion) {
+    EnsureModDataLoaded();
     if (pEnginefuncs && pEnginefuncs->pfnGetGameDirectory) {
         const char* gd = pEnginefuncs->pfnGetGameDirectory();
-        if (gd && *gd && subs::Config::Lower(gd) != subs::Config::Lower(g_ctx.captions.activeGameDir)) {
-            g_ctx.captions.activeGameDir = gd;
-            g_ctx.captions.ReloadAllFromDisk(true);
+        if (gd && *gd) {
+            AcquireSRWLockShared(&g_ctx.captions.lock);
+            bool changed = subs::Config::Lower(gd) != subs::Config::Lower(g_ctx.captions.activeGameDir);
+            ReleaseSRWLockShared(&g_ctx.captions.lock);
+            if (changed) {
+                AcquireSRWLockExclusive(&g_ctx.captions.lock);
+                g_ctx.captions.activeGameDir = gd;
+                ReleaseSRWLockExclusive(&g_ctx.captions.lock);
+                g_ctx.captions.ReloadAllFromDisk(true);
+            }
         }
     }
     HookClientEngfuncs(pEnginefuncs);
@@ -604,6 +650,7 @@ void __cdecl Hook_Host_Loadgame_f() {
 }
 
 void TryHookHw(HMODULE hw) {
+    EnsureModDataLoaded();
     HookGuard guard;
     if (g_ctx.hwHooked || !hw) return;
     void* dyn  = hook::FindFunctionByStringXref(hw, "S_StartDynamicSound: %s volume > 255");
@@ -656,6 +703,19 @@ void TryHookClient(HMODULE cl) {
     g_ctx.origHudVidInit = nullptr;
     g_ctx.origCalcRefdef = nullptr;
     g_ctx.origHudReset   = nullptr;
+    g_ctx.origTextMsgGet = nullptr;
+    g_ctx.origHookUserMsg = nullptr;
+    g_ctx.origAllocDlight = nullptr;
+    g_ctx.origSprLoad = nullptr;
+    g_ctx.origSprSet = nullptr;
+    g_ctx.origSprDraw = nullptr;
+    g_ctx.origSprDrawHoles = nullptr;
+    g_ctx.origSprDrawAdditive = nullptr;
+    g_ctx.origFillRgba = nullptr;
+    g_ctx.origDrawChar = nullptr;
+    g_ctx.origTriBegin = nullptr;
+    g_ctx.origTriEnd = nullptr;
+    g_ctx.engfuncs = nullptr;
     g_ctx.origMsgBattery = nullptr;
     g_ctx.origMsgHealth = nullptr;
     g_ctx.origMsgDamage = nullptr;
@@ -695,12 +755,6 @@ void InitMod() {
     st.exeDir = (sl != std::string::npos) ? ep.substr(0, sl) : ".";
     st.iniPath = st.exeDir + "\\subtitles.ini";
     st.activeGameDir = core::ParseCmdlineGameDir();
-
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (GetFileAttributesExA(st.iniPath.c_str(), GetFileExInfoStandard, &fad)) {
-        st.iniMtime = fad.ftLastWriteTime;
-    }
-    st.ReloadAllFromDisk(true);
 
     if (HMODULE hw = GetModuleHandleA("hw.dll")) TryHookHw(hw);
     if (HMODULE cl = GetModuleHandleA("client.dll")) TryHookClient(cl);

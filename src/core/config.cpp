@@ -6,6 +6,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <fstream>
 #include <memory>
 #include <ranges>
@@ -137,7 +138,7 @@ int Config::ParseInt(std::string_view val, int def) noexcept {
     if (val.empty()) return def;
     int out = def;
     auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), out);
-    return (ec == std::errc{}) ? out : def;
+    return (ec == std::errc{} && ptr == val.data() + val.size()) ? out : def;
 }
 
 float Config::ParseFloat(std::string_view val, float def) noexcept {
@@ -145,7 +146,7 @@ float Config::ParseFloat(std::string_view val, float def) noexcept {
     if (val.empty()) return def;
     float out = def;
     auto [ptr, ec] = std::from_chars(val.data(), val.data() + val.size(), out);
-    return (ec == std::errc{}) ? out : def;
+    return (ec == std::errc{} && ptr == val.data() + val.size() && std::isfinite(out)) ? out : def;
 }
 
 Rgb Config::ParseRgb(std::string_view val, Rgb def) noexcept {
@@ -281,24 +282,32 @@ bool Config::ApplySettingKey(const std::string& k, std::string_view v) {
 std::expected<void, std::string> Config::LoadIni(const std::string& path,
                                                  std::string_view activeGameDir,
                                                  std::string_view liblistFallbackDir) {
-    *this = Config{};
-    InitDefaultExceptions();
     std::ifstream f(path, std::ios::binary);
     if (!f) {
-        InitDefaultRoles();
+        if (sfx_creature_groups.empty()) InitDefaultExceptions();
+        if (roles.empty()) InitDefaultRoles();
         return std::unexpected("Could not open INI: " + path);
     }
-    named_colors.clear();
-    roles.clear();
+
+    Config tmp;
+    tmp.InitDefaultExceptions();
+    tmp.named_colors.clear();
+    tmp.roles.clear();
     bool has_roles_section = false;
     std::string activeLower = Lower(activeGameDir);
     std::string fbLower = Lower(liblistFallbackDir);
     std::vector<std::pair<std::string, std::string>> fbModOverrides;
     std::vector<std::pair<std::string, std::string>> activeModOverrides;
     std::string section, line;
+    bool firstLine = true;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        std::string_view t = TrimView(line);
+        std::string_view rawLine(line);
+        if (firstLine) {
+            firstLine = false;
+            if (rawLine.starts_with("\xEF\xBB\xBF")) rawLine.remove_prefix(3);
+        }
+        std::string_view t = TrimView(rawLine);
         if (t.empty() || t.front() == ';' || t.front() == '#') continue;
         if (t.front() == '[' && t.back() == ']') {
             section = Lower(t.substr(1, t.size() - 2));
@@ -311,7 +320,7 @@ std::expected<void, std::string> Config::LoadIni(const std::string& path,
         std::string_view v = TrimView(t.substr(eq + 1));
 
         if (section == "filtering" || section == "visual" || section == "hud" || section == "files") {
-            ApplySettingKey(k, v);
+            tmp.ApplySettingKey(k, v);
         } else if (section.starts_with("mod:")) {
             std::string modName = Lower(TrimView(std::string_view(section).substr(4)));
             if (!fbLower.empty() && modName == fbLower && modName != activeLower) {
@@ -320,9 +329,9 @@ std::expected<void, std::string> Config::LoadIni(const std::string& path,
                 activeModOverrides.emplace_back(std::move(k), std::string(v));
             }
         } else if (section == "colors") {
-            Rgb c = ParseRgb(v, default_color);
-            named_colors[k] = c;
-            if (k == "color_default") default_color = c;
+            Rgb c = ParseRgb(v, tmp.default_color);
+            tmp.named_colors[k] = c;
+            if (k == "color_default") tmp.default_color = c;
         } else if (section == "roles") {
             RoleRule rule;
             rule.prefix = std::move(k);
@@ -334,25 +343,26 @@ std::expected<void, std::string> Config::LoadIni(const std::string& path,
                 colPart = TrimView(v.substr(0, last));
                 catPart = Lower(TrimView(v.substr(last + 1)));
             }
-            auto it = named_colors.find(Lower(colPart));
-            rule.color = (it != named_colors.end()) ? it->second : ParseRgb(colPart, default_color);
+            auto it = tmp.named_colors.find(Lower(colPart));
+            rule.color = (it != tmp.named_colors.end()) ? it->second : ParseRgb(colPart, tmp.default_color);
             if (catPart == "vox") rule.cat = RoleCat::VOX;
             else if (catPart == "hev") rule.cat = RoleCat::HEV;
             else if (catPart == "sfx_danger") rule.cat = RoleCat::SFX_DANGER;
             else if (catPart == "sfx") rule.cat = RoleCat::SFX;
             else rule.cat = RoleCat::NPC;
-            roles.push_back(std::move(rule));
+            tmp.roles.push_back(std::move(rule));
         }
     }
     for (const auto& [ok, ov] : fbModOverrides) {
-        ApplySettingKey(ok, ov);
+        tmp.ApplySettingKey(ok, ov);
     }
     for (const auto& [ok, ov] : activeModOverrides) {
-        ApplySettingKey(ok, ov);
+        tmp.ApplySettingKey(ok, ov);
     }
-    if (!has_roles_section || roles.empty()) {
-        InitDefaultRoles();
+    if (!has_roles_section || tmp.roles.empty()) {
+        tmp.InitDefaultRoles();
     }
+    *this = std::move(tmp);
     return {};
 }
 

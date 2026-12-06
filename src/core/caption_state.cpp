@@ -46,25 +46,31 @@ size_t CaptionState::DropForChannelLocked(int entnum, int channel, const std::st
         for (auto& c : captions) {
             if (matches(c) && c.expire_ms > fadeExpire) {
                 c.expire_ms = fadeExpire;
+                if (!c.pages.empty()) {
+                    while (c.pages.size() > 1 && c.pages.back().start_ms >= fadeExpire) {
+                        c.pages.pop_back();
+                    }
+                    c.pages.back().end_ms = std::min(c.pages.back().end_ms, fadeExpire);
+                }
                 ++affected;
             }
         }
     } else {
         affected = std::erase_if(captions, matches);
     }
-    if (keyFilter ? (lastCapKey == *keyFilter) : true) {
+    if (affected > 0 && (keyFilter ? (lastCapKey == *keyFilter) : true)) {
         lastCapKey.clear();
     }
     return affected;
 }
 
 bool CaptionState::IsGamePausedLocked(ULONGLONG nowRealMs) const noexcept {
-    if (lastHudRedrawRealMs == 0 || (nowRealMs - lastHudRedrawRealMs) > 180) return true;
-    if (lastTimeAdvanceRealMs == 0 || (nowRealMs - lastTimeAdvanceRealMs) > 180) return true;
+    if (lastHudRedrawRealMs == 0 || nowRealMs < lastHudRedrawRealMs || (nowRealMs - lastHudRedrawRealMs) > 180) return true;
+    if (lastTimeAdvanceRealMs == 0 || nowRealMs < lastTimeAdvanceRealMs || (nowRealMs - lastTimeAdvanceRealMs) > 180) return true;
     return false;
 }
 
-void CaptionState::ReloadAllFromDisk(bool reloadDb) {
+bool CaptionState::ReloadAllFromDisk(bool reloadDb) {
     AcquireSRWLockExclusive(&lock);
     std::string fbDir = subs::Database::ReadLiblistFallbackDir(exeDir + "\\" + activeGameDir);
     auto res = cfg.LoadIni(iniPath, activeGameDir, fbDir);
@@ -83,19 +89,30 @@ void CaptionState::ReloadAllFromDisk(bool reloadDb) {
                db.subtitles.size(), db.titles.size(), cfg.roles.size());
     }
     ReleaseSRWLockExclusive(&lock);
+    return res.has_value();
 }
 
 void CaptionState::CheckIniHotReload() {
     DWORD now = GetTickCount();
-    if (now - lastIniCheckTick < 1000) return;
+    AcquireSRWLockExclusive(&lock);
+    if (now - lastIniCheckTick < 1000) {
+        ReleaseSRWLockExclusive(&lock);
+        return;
+    }
     lastIniCheckTick = now;
+    std::string pathCopy = iniPath;
+    FILETIME prevMtime = iniMtime;
+    ReleaseSRWLockExclusive(&lock);
 
     WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (GetFileAttributesExA(iniPath.c_str(), GetFileExInfoStandard, &fad)) {
-        if (CompareFileTime(&fad.ftLastWriteTime, &iniMtime) != 0) {
-            iniMtime = fad.ftLastWriteTime;
-            ReloadAllFromDisk(false);
-            LogMsg("[cfg] Hot-reloaded subtitles.ini");
+    if (GetFileAttributesExA(pathCopy.c_str(), GetFileExInfoStandard, &fad)) {
+        if (CompareFileTime(&fad.ftLastWriteTime, &prevMtime) != 0) {
+            if (ReloadAllFromDisk(false)) {
+                AcquireSRWLockExclusive(&lock);
+                iniMtime = fad.ftLastWriteTime;
+                ReleaseSRWLockExclusive(&lock);
+                LogMsg("[cfg] Hot-reloaded subtitles.ini");
+            }
         }
     }
 }

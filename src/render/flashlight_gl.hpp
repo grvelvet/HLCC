@@ -41,6 +41,8 @@ struct GlFlashApi {
     static constexpr unsigned int kNearest          = 0x2600;
     static constexpr unsigned int kUnsignedInt      = 0x1405;
     static constexpr unsigned int kOne              = 1;
+    static constexpr unsigned int kSamples          = 0x80A9;
+    static constexpr unsigned int kBack             = 0x0405;
 
     GLhandle(APIENTRY* glCreateShader)(unsigned int) = nullptr;
     void(APIENTRY* glShaderSource)(GLhandle, int, const GLchar**, const int*) = nullptr;
@@ -63,6 +65,7 @@ struct GlFlashApi {
     void(APIENTRY* glActiveTexture)(unsigned int) = nullptr;
     void(APIENTRY* glGetIntegerv)(unsigned int, int*) = nullptr;
     void(APIENTRY* glReadPixels)(int, int, int, int, unsigned int, unsigned int, void*) = nullptr;
+    void(APIENTRY* glReadBuffer)(unsigned int) = nullptr;
     unsigned int(APIENTRY* glGetError)() = nullptr;
     void(APIENTRY* glGenFramebuffers)(int, unsigned int*) = nullptr;
     void(APIENTRY* glDeleteFramebuffers)(int, const unsigned int*) = nullptr;
@@ -79,6 +82,8 @@ struct GlFlashApi {
 
 class GlFlashlight {
 public:
+    ~GlFlashlight();
+    void Destroy(const glfont::GlApi& gl) noexcept;
     bool IsReady() const noexcept { return api_.ok && prog_ != 0 && !shaderFailed_; }
     bool HasFailed() const noexcept { return shaderFailed_; }
     bool HasLoggedDiag() const noexcept { return loggedDepthOnce_; }
@@ -94,6 +99,8 @@ private:
 
     GlFlashApi api_{};
     HGLRC ctx_ = nullptr;
+    HGLRC(WINAPI* getCurrentContext_)() = nullptr;
+    void(APIENTRY* deleteTextures_)(glfont::GlApi::GLsizei, const glfont::GlApi::GLuint*) = nullptr;
     GlFlashApi::GLhandle prog_ = 0;
     unsigned int colorTex_ = 0;
     unsigned int depthTex_ = 0;

@@ -40,6 +40,7 @@ bool GlFlashApi::EnsureLoaded(const glfont::GlApi& gl) {
     if (!glActiveTexture) glActiveTexture = reinterpret_cast<decltype(glActiveTexture)>(gp("glActiveTextureARB"));
     glGetIntegerv        = reinterpret_cast<decltype(glGetIntegerv)>(gp("glGetIntegerv"));
     glReadPixels         = reinterpret_cast<decltype(glReadPixels)>(gp("glReadPixels"));
+    glReadBuffer         = reinterpret_cast<decltype(glReadBuffer)>(gp("glReadBuffer"));
     glGetError           = reinterpret_cast<decltype(glGetError)>(gp("glGetError"));
     auto gpExt = [&](const char* a, const char* b) -> void* {
         void* p = gp(a);
@@ -64,6 +65,31 @@ bool GlFlashApi::EnsureLoaded(const glfont::GlApi& gl) {
                      static_cast<int>(glActiveTexture != nullptr));
     }
     return ok;
+}
+
+GlFlashlight::~GlFlashlight() {
+    if (getCurrentContext_ && getCurrentContext_() == ctx_) {
+        if (prog_ && api_.glDeleteProgram) { api_.glDeleteProgram(prog_); prog_ = 0; }
+        if (resolveFbo_ && api_.glDeleteFramebuffers) { api_.glDeleteFramebuffers(1, &resolveFbo_); resolveFbo_ = 0; }
+        if (colorTex_ && deleteTextures_) { deleteTextures_(1, &colorTex_); colorTex_ = 0; }
+        if (depthTex_ && deleteTextures_) { deleteTextures_(1, &depthTex_); depthTex_ = 0; }
+    }
+}
+
+void GlFlashlight::Destroy(const glfont::GlApi& gl) noexcept {
+    if (gl.wglGetCurrentContext && gl.wglGetCurrentContext() == ctx_) {
+        if (prog_ && api_.glDeleteProgram) api_.glDeleteProgram(prog_);
+        if (resolveFbo_ && api_.glDeleteFramebuffers) api_.glDeleteFramebuffers(1, &resolveFbo_);
+        if (colorTex_ && gl.glDeleteTextures) gl.glDeleteTextures(1, &colorTex_);
+        if (depthTex_ && gl.glDeleteTextures) gl.glDeleteTextures(1, &depthTex_);
+    }
+    prog_ = 0;
+    resolveFbo_ = 0;
+    colorTex_ = 0;
+    depthTex_ = 0;
+    texW_ = 0;
+    texH_ = 0;
+    ctx_ = nullptr;
 }
 
 void GlFlashlight::UpdateSway(float pitchDeg, float yawDeg, float dtSec) {
@@ -96,7 +122,6 @@ void GlFlashlight::ResetSway() noexcept {
 void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, float intensityScale) {
     if (w <= 0 || h <= 0 || !ctx) return;
     if (!api_.EnsureLoaded(gl)) return;
-    if (!EnsureResources(gl, ctx, w, h)) return;
 
     int prevProg = 0;
     if (api_.glGetIntegerv) {
@@ -105,6 +130,12 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
 
     gl.glPushAttrib(glfont::GlApi::kAllAttribBits);
     gl.glPushClientAttrib(glfont::GlApi::kClientAllAttribBits);
+
+    if (!EnsureResources(gl, ctx, w, h)) {
+        gl.glPopClientAttrib();
+        gl.glPopAttrib();
+        return;
+    }
 
     gl.glDisable(glfont::GlApi::kDepthTest);
     gl.glDisable(glfont::GlApi::kCullFace);
@@ -121,7 +152,9 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
     bool usedBlit = false;
     if (curFb != 0 && resolveFbo_ != 0 && api_.glBlitFramebuffer && api_.glBindFramebuffer) {
         usedBlit = true;
-        if (api_.glGetError) while (api_.glGetError() != 0) {}
+        if (api_.glGetError) {
+            for (int i = 0; i < 16 && api_.glGetError() != 0; ++i) {}
+        }
         api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, static_cast<unsigned int>(curFb));
         api_.glBindFramebuffer(GlFlashApi::kDrawFramebuffer, resolveFbo_);
         api_.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
@@ -158,22 +191,32 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
         gl.glBindTexture(glfont::GlApi::kTexture2D, depthTex_);
     }
     if (!usedBlit) {
+        int samples = 0;
+        if (api_.glGetIntegerv) api_.glGetIntegerv(GlFlashApi::kSamples, &samples);
+        if (curFb == 0 && api_.glReadBuffer) api_.glReadBuffer(GlFlashApi::kBack);
+
         api_.glActiveTexture(glfont::GlApi::kTexture0);
         gl.glEnable(glfont::GlApi::kTexture2D);
         gl.glBindTexture(glfont::GlApi::kTexture2D, colorTex_);
-        api_.glCopyTexSubImage2D(glfont::GlApi::kTexture2D, 0, 0, 0, 0, 0, w, h);
+        if (samples == 0) {
+            api_.glCopyTexSubImage2D(glfont::GlApi::kTexture2D, 0, 0, 0, 0, 0, w, h);
+        }
 
         api_.glActiveTexture(glfont::GlApi::kTexture0 + 1);
         gl.glEnable(glfont::GlApi::kTexture2D);
         gl.glBindTexture(glfont::GlApi::kTexture2D, depthTex_);
-        api_.glCopyTexSubImage2D(glfont::GlApi::kTexture2D, 0, 0, 0, 0, 0, w, h);
+        if (samples == 0) {
+            api_.glCopyTexSubImage2D(glfont::GlApi::kTexture2D, 0, 0, 0, 0, 0, w, h);
+        }
 
         if (!loggedDepthOnce_ && api_.glReadPixels && api_.glGetError) {
             loggedDepthOnce_ = true;
             float cd = -1.0f;
-            api_.glReadPixels(w / 2, h / 2, 1, 1, GlFlashApi::kDepthComponent, 0x1406 /* GL_FLOAT */, &cd);
-            core::LogMsg("[gl-flash] render diag: w=%d h=%d fb=%d prevProg=%d centerDepth=%.6f err=0x%X",
-                         w, h, curFb, prevProg, cd, api_.glGetError());
+            if (samples == 0) {
+                api_.glReadPixels(w / 2, h / 2, 1, 1, GlFlashApi::kDepthComponent, 0x1406 /* GL_FLOAT */, &cd);
+            }
+            core::LogMsg("[gl-flash] render diag: w=%d h=%d fb=%d samples=%d prevProg=%d centerDepth=%.6f err=0x%X",
+                         w, h, curFb, samples, prevProg, cd, api_.glGetError());
         }
     }
 
@@ -258,6 +301,8 @@ void GlFlashlight::AttachResolveFbo(const glfont::GlApi& gl, int w, int h) {
 bool GlFlashlight::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, int h) {
     if (ctx != ctx_) {
         ctx_ = ctx;
+        getCurrentContext_ = gl.wglGetCurrentContext;
+        deleteTextures_ = gl.glDeleteTextures;
         prog_ = 0;
         colorTex_ = 0;
         depthTex_ = 0;
@@ -352,7 +397,8 @@ void main() {
     vec3 dPdy = (abs(dU - d) < abs(d - dD))
         ? (ViewPosFromDepth(vUv + stepY, dU) - pos)
         : (pos - ViewPosFromDepth(vUv - stepY, dD));
-    vec3 normal = normalize(cross(dPdy, dPdx));
+    vec3 n = cross(dPdy, dPdx);
+    vec3 normal = (dot(n, n) > 1e-12) ? normalize(n) : vec3(0.0, 0.0, -1.0);
 
     vec3 lightOrigin = vec3(6.5, -5.0, 0.0);
     vec3 lightDir = normalize(vec3(-0.014 + uSway.x, 0.010 + uSway.y, 1.0));
