@@ -18,7 +18,7 @@
 
 ## English
 
-**HLCC** adds customizable closed captions to the Steam GoldSrc trilogy (**Half-Life**, **Opposing Force**, and **Blue Shift**) without modifying original game files. Includes `default` and `hl2` visual styles, built-in **EN / RU** translations (plus custom `.tsv` languages), per-mod profiles, HUD scaling, and an optional 3D OpenGL flashlight.
+**HLCC** framework adds customizable closed captions to the Steam GoldSrc trilogy (**Half-Life**, **Opposing Force**, and **Blue Shift**) without modifying original game files. Includes `default` and `hl2` visual styles, built-in **EN / RU** translations (plus custom `.tsv` languages), per-mod profiles, HUD scaling, and an optional 3D OpenGL flashlight.
 
 ### Installation
 1. Download `HLCC-v*-win32.zip` from **Releases** and extract it next to `hl.exe` (only `version.dll` and the `hlcc/` folder are added to the game root).
@@ -49,7 +49,7 @@ Architecture, building from source (`LLVM-MinGW`), mod adaptation, and translati
 
 ## Русский
 
-**HLCC** добавляет настраиваемые субтитры в Steam-трилогию на GoldSrc (**Half-Life**, **Opposing Force** и **Blue Shift**), не затрагивая оригинальные файлы игры. В комплекте два стиля оформления (`default` и `hl2`), русский и английский переводы из коробки (плюс подключение своих `.tsv`), отдельные профили для модов, масштабирование HUD и опциональный 3D-фонарик.
+**HLCC** фреймворк добавляет настраиваемые субтитры в Steam-трилогию на GoldSrc (**Half-Life**, **Opposing Force** и **Blue Shift**), не затрагивая оригинальные файлы игры. В комплекте два стиля оформления (`default` и `hl2`), русский и английский переводы из коробки (плюс подключение своих `.tsv`), отдельные профили для модов, масштабирование HUD и опциональный 3D-фонарик.
 
 ### Установка
 1. Скачайте `HLCC-v*-win32.zip` из **Releases** и распакуйте в корневую папку с `hl.exe` (рядом с `hl.exe` появятся только `version.dll` и папка `hlcc/`).
