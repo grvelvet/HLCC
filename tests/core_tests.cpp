@@ -64,11 +64,17 @@ void TestConfigAndModProfiles(const std::string& root) {
 void TestDatabaseAndLayout(const std::string& root) {
     subs::Config cfg;
     assert(cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value());
+    cfg.ApplyLanguage("ru");
 
     subs::Database db;
     db.ReloadAll(root, "valve", cfg);
     assert(!db.subtitles.empty());
     assert(!db.titles.empty());
+
+    cfg.ApplyLanguage("en");
+    subs::Database dbEn;
+    dbEn.ReloadAll(root, "valve", cfg);
+    assert(!dbEn.subtitles.empty());
     assert(subs::Database::NormalizeKey("!SOUND\\Scientist/Test.WAV") == "scientist/test");
 
     std::string norm;
@@ -176,6 +182,7 @@ void TestAuditRegressionCases(const std::string& root) {
     // 4. Failed Database::ReloadAll preserves previously loaded subtitles and titles
     subs::Config cfg;
     assert(cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value());
+    cfg.ApplyLanguage("ru");
     subs::Database db;
     db.ReloadAll(root, "valve", cfg);
     const size_t prevSubs = db.subtitles.size();
