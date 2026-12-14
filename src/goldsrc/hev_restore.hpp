@@ -27,7 +27,7 @@ enum HevCue {
 struct HevRestore {
     std::atomic<bool> voiceEnabled{true};
     std::atomic<int> prevBattery{-1};
-    int prevHealth = -1;
+    std::atomic<int> prevHealth{-1};
     ULONGLONG lastNativeHevMs = 0;
     ULONGLONG lastNativeHevEndMs = 0;
     ULONGLONG cueCooldown[kHevCueCount] = {};

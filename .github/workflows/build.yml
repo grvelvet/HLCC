@@ -9,11 +9,13 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-win32:
     runs-on: windows-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -42,6 +44,13 @@ jobs:
           import re
           from pathlib import Path
           cyr = re.compile(r'[а-яА-ЯёЁ]')
+          def norm_key(raw):
+              s = raw.lstrip('!*#@/\\').replace('\\', '/').lower()
+              if s.startswith('sound/'):
+                  s = s[6:]
+              if s.endswith('.wav') or s.endswith('.mp3'):
+                  s = s[:-4]
+              return s
           for mod in ['valve', 'gearbox', 'bshift']:
               def parse(p):
                   out = {}
@@ -51,9 +60,12 @@ jobs:
                       parts = line.split('\t')
                       assert len(parts) == 3, f'{p}:{i} has {len(parts)} cols'
                       k, d, t = parts
-                      assert k not in out, f'{p}:{i} duplicate key {k}'
-                      assert int(d) > 0, f'{p}:{i} invalid duration {d}'
-                      out[k] = (int(d), t)
+                      nk = norm_key(k)
+                      assert nk, f'{p}:{i} empty key'
+                      assert nk not in out, f'{p}:{i} duplicate key {nk}'
+                      assert int(d) >= 0, f'{p}:{i} invalid duration {d}'
+                      assert t.strip(), f'{p}:{i} empty text'
+                      out[nk] = (int(d), t)
                   return out
               ru = parse(Path(mod) / 'subtitles_ru.tsv')
               en = parse(Path(mod) / 'subtitles_en.tsv')
@@ -61,7 +73,19 @@ jobs:
               for k in ru:
                   assert ru[k][0] == en[k][0], f'{mod}: duration mismatch for {k}'
                   assert not cyr.search(en[k][1]), f'{mod}: Cyrillic found in EN for {k}'
-              print(f'{mod}: OK ({len(ru)} entries)')
+              tp = Path(mod) / 'titles_ru.tsv'
+              t_seen = set()
+              for i, line in enumerate(tp.read_text(encoding='utf-8').splitlines(), 1):
+                  if not line.strip() or line.startswith('#'):
+                      continue
+                  parts = line.split('\t')
+                  assert len(parts) == 2, f'{tp}:{i} has {len(parts)} cols'
+                  tk = parts[0].strip().upper()
+                  assert tk, f'{tp}:{i} empty title key'
+                  assert tk not in t_seen, f'{tp}:{i} duplicate title key {tk}'
+                  assert parts[1].strip(), f'{tp}:{i} empty title text'
+                  t_seen.add(tk)
+              print(f'{mod}: OK ({len(ru)} subs, {len(t_seen)} titles)')
           "@
 
       - name: Run core unit tests

@@ -6,10 +6,10 @@
 
 namespace hud_fbo {
 
-bool FboApi::EnsureLoaded(const glfont::GlApi& gl) {
-    if (tried) return ok;
-    if (!gl.wglGetCurrentContext || !gl.wglGetCurrentContext()) return false;
-    tried = true;
+bool FboApi::EnsureLoaded(const glfont::GlApi& gl, HGLRC ctx) {
+    if (!ctx || !gl.wglGetCurrentContext || gl.wglGetCurrentContext() != ctx) return false;
+    if (loadedCtx == ctx) return ok;
+    loadedCtx = ctx;
     HMODULE hm = GetModuleHandleA("opengl32.dll");
     auto gp = [&](const char* name, const char* extName = nullptr) -> void* {
         void* p = gl.wglGetProcAddress ? reinterpret_cast<void*>(gl.wglGetProcAddress(name)) : nullptr;
@@ -35,19 +35,6 @@ bool FboApi::EnsureLoaded(const glfont::GlApi& gl) {
     return ok;
 }
 
-HudFboScaler::~HudFboScaler() {
-    if (getCurrentContext_ && getCurrentContext_() == ctx_) {
-        if (fbo_ && api_.glDeleteFramebuffers) {
-            api_.glDeleteFramebuffers(1, &fbo_);
-            fbo_ = 0;
-        }
-        if (tex_ && deleteTextures_) {
-            deleteTextures_(1, &tex_);
-            tex_ = 0;
-        }
-    }
-}
-
 void HudFboScaler::Destroy(const glfont::GlApi& gl) noexcept {
     if (gl.wglGetCurrentContext && gl.wglGetCurrentContext() == ctx_) {
         if (fbo_ && api_.glDeleteFramebuffers) api_.glDeleteFramebuffers(1, &fbo_);
@@ -59,40 +46,79 @@ void HudFboScaler::Destroy(const glfont::GlApi& gl) noexcept {
     texH_ = 0;
     ctx_ = nullptr;
     capturing_ = false;
+    pauseDepth_ = 0;
 }
 
-bool HudFboScaler::BeginCapture(const glfont::GlApi& gl, HGLRC ctx, int w, int h) {
-    if (w <= 0 || h <= 0 || !ctx) return false;
-    if (!api_.EnsureLoaded(gl)) return false;
+bool HudFboScaler::BeginCapture(glfont::GlApi& gl, HGLRC ctx, int w, int h) {
+    if (capturing_ || w <= 0 || h <= 0 || !ctx) return false;
+    gl.ResolveExtensions();
+    if (!api_.EnsureLoaded(gl, ctx)) return false;
     if (!EnsureResources(gl, ctx, w, h)) return false;
 
-    api_.glGetIntegerv(FboApi::kFramebufferBinding, &prevFbo_);
+    prevDrawFbo_ = 0;
+    prevReadFbo_ = 0;
+    api_.glGetIntegerv(FboApi::kFramebufferBinding, &prevDrawFbo_);
+    api_.glGetIntegerv(FboApi::kReadFramebufferBinding, &prevReadFbo_);
     api_.glBindFramebuffer(FboApi::kFramebuffer, fbo_);
+
+    gl.glPushAttrib(glfont::GlApi::kColorBufferBit | glfont::GlApi::kScissorBit);
+    gl.glDisable(glfont::GlApi::kScissorTest);
+    if (gl.glColorMask) gl.glColorMask(1, 1, 1, 1);
     api_.glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     api_.glClear(FboApi::kColorBufferBit);
+    gl.glPopAttrib();
+
+    pauseDepth_ = 0;
     capturing_ = true;
     return true;
 }
 
 void HudFboScaler::EndCapture() {
     if (!capturing_) return;
-    api_.glBindFramebuffer(FboApi::kFramebuffer, static_cast<unsigned int>(prevFbo_));
+    if (prevDrawFbo_ == prevReadFbo_) {
+        api_.glBindFramebuffer(FboApi::kFramebuffer, static_cast<unsigned int>(prevDrawFbo_));
+    } else {
+        api_.glBindFramebuffer(FboApi::kDrawFramebuffer, static_cast<unsigned int>(prevDrawFbo_));
+        api_.glBindFramebuffer(FboApi::kReadFramebuffer, static_cast<unsigned int>(prevReadFbo_));
+    }
     capturing_ = false;
+    pauseDepth_ = 0;
 }
 
 void HudFboScaler::PauseCapture() {
-    if (capturing_) api_.glBindFramebuffer(FboApi::kFramebuffer, static_cast<unsigned int>(prevFbo_));
+    if (!capturing_) return;
+    if (pauseDepth_++ == 0) {
+        if (prevDrawFbo_ == prevReadFbo_) {
+            api_.glBindFramebuffer(FboApi::kFramebuffer, static_cast<unsigned int>(prevDrawFbo_));
+        } else {
+            api_.glBindFramebuffer(FboApi::kDrawFramebuffer, static_cast<unsigned int>(prevDrawFbo_));
+            api_.glBindFramebuffer(FboApi::kReadFramebuffer, static_cast<unsigned int>(prevReadFbo_));
+        }
+    }
 }
 
 void HudFboScaler::ResumeCapture() {
-    if (capturing_) api_.glBindFramebuffer(FboApi::kFramebuffer, fbo_);
+    if (!capturing_ || pauseDepth_ <= 0) return;
+    if (--pauseDepth_ == 0) {
+        api_.glBindFramebuffer(FboApi::kFramebuffer, fbo_);
+    }
 }
 
-void HudFboScaler::CompositeScaled(const glfont::GlApi& gl, int w, int h, float scale) {
+void HudFboScaler::CompositeScaled(glfont::GlApi& gl, int w, int h, float scale) {
     if (failed_ || !tex_ || w <= 0 || h <= 0) return;
+    if (!gl.wglGetCurrentContext || gl.wglGetCurrentContext() != ctx_) return;
+    gl.ResolveExtensions();
 
     gl.glPushAttrib(glfont::GlApi::kAllAttribBits);
     gl.glPushClientAttrib(glfont::GlApi::kClientAllAttribBits);
+
+    glfont::GlApi::GLint prevProg = 0;
+    if (gl.glGetIntegerv && gl.glUseProgram) {
+        gl.glGetIntegerv(glfont::GlApi::kCurrentProgram, &prevProg);
+        if (prevProg != 0) gl.glUseProgram(0);
+    }
+
+    if (gl.glViewport) gl.glViewport(0, 0, w, h);
 
     if (gl.glActiveTextureARB) {
         for (int u = 1; u <= 3; ++u) {
@@ -121,6 +147,9 @@ void HudFboScaler::CompositeScaled(const glfont::GlApi& gl, int w, int h, float 
     gl.glMatrixMode(glfont::GlApi::kModelview);
     gl.glPushMatrix();
     gl.glLoadIdentity();
+    gl.glMatrixMode(glfont::GlApi::kTexture);
+    gl.glPushMatrix();
+    gl.glLoadIdentity();
 
     gl.glColor4ub(255, 255, 255, 255);
 
@@ -145,30 +174,33 @@ void HudFboScaler::CompositeScaled(const glfont::GlApi& gl, int w, int h, float 
     const float tlSrcX1 = std::min(0.46f, halfCap);
     const float trSrcX0 = std::max(0.80f, 1.0f - halfCap);
     const float mrSrcX0 = std::max(0.84f, 1.0f - halfCap);
+    const float tlSrcY1 = std::min(0.30f, halfCap);
+    const float trSrcY1 = std::min(0.20f, halfCap);
+    const float blSrcY0 = std::max(0.85f, 1.0f - halfCap);
 
     // 1. Bottom-left (Health & Armor)
-    drawRegion(0.0f,    0.85f, blSrcX1, 1.0f,  0.0f,                  static_cast<float>(h), scale);
+    drawRegion(0.0f,    blSrcY0, blSrcX1, 1.0f,    0.0f,                  static_cast<float>(h), scale);
     // 2. Bottom-right (Ammo)
-    drawRegion(brSrcX0, 0.85f, 1.0f,    1.0f,  static_cast<float>(w), static_cast<float>(h), scale);
+    drawRegion(brSrcX0, blSrcY0, 1.0f,    1.0f,    static_cast<float>(w), static_cast<float>(h), scale);
     // 3. Top-left (Weapon menu, chat)
-    drawRegion(0.0f,    0.0f,  tlSrcX1, 0.30f, 0.0f,                  0.0f,                  scale);
+    drawRegion(0.0f,    0.0f,    tlSrcX1, tlSrcY1, 0.0f,                  0.0f,                  scale);
     // 4. Top-right (Flashlight)
-    drawRegion(trSrcX0, 0.0f,  1.0f,    0.20f, static_cast<float>(w), 0.0f,                  scale);
+    drawRegion(trSrcX0, 0.0f,    1.0f,    trSrcY1, static_cast<float>(w), 0.0f,                  scale);
     // 5. Middle-right (Pickup history): seamless strip above Bottom-right, anchored at (w, h)
-    const float trY    = 0.20f * scale;
+    const float trY    = trSrcY1 * scale;
     const float mrSrcY = std::max(0.55f, 1.0f - (1.0f - trY) / scale);
-    if (mrSrcY < 0.85f) {
-        drawRegion(mrSrcX0, mrSrcY, 1.0f, 0.85f, static_cast<float>(w), static_cast<float>(h), scale);
+    if (mrSrcY < blSrcY0) {
+        drawRegion(mrSrcX0, mrSrcY, 1.0f, blSrcY0, static_cast<float>(w), static_cast<float>(h), scale);
     }
 
     // 6. Remaining uncovered center/gap regions (1:1 unscaled, non-overlapping)
     const float tlX = tlSrcX1 * scale;
-    const float tlY = 0.30f * scale;
+    const float tlY = tlSrcY1 * scale;
     const float trX = 1.0f - (1.0f - trSrcX0) * scale;
     const float mrX = 1.0f - (1.0f - mrSrcX0) * scale;
-    const float mrY = (mrSrcY < 0.85f) ? (1.0f - (1.0f - mrSrcY) * scale) : (1.0f - 0.15f * scale);
+    const float blY = 1.0f - (1.0f - blSrcY0) * scale;
+    const float mrY = (mrSrcY < blSrcY0) ? (1.0f - (1.0f - mrSrcY) * scale) : blY;
     const float blX = blSrcX1 * scale;
-    const float blY = 1.0f - 0.15f * scale;
     const float brX = 1.0f - (1.0f - brSrcX0) * scale;
 
     auto drawUnscaled = [&](float x0, float y0, float x1, float y1) {
@@ -187,6 +219,8 @@ void HudFboScaler::CompositeScaled(const glfont::GlApi& gl, int w, int h, float 
     drawUnscaled(blX, blY, brX, 1.0f);
 
     gl.glBindTexture(glfont::GlApi::kTexture2D, 0);
+    gl.glMatrixMode(glfont::GlApi::kTexture);
+    gl.glPopMatrix();
     gl.glMatrixMode(glfont::GlApi::kModelview);
     gl.glPopMatrix();
     gl.glMatrixMode(glfont::GlApi::kProjection);
@@ -194,13 +228,14 @@ void HudFboScaler::CompositeScaled(const glfont::GlApi& gl, int w, int h, float 
 
     gl.glPopClientAttrib();
     gl.glPopAttrib();
+    if (prevProg != 0 && gl.glUseProgram) {
+        gl.glUseProgram(static_cast<glfont::GlApi::GLuint>(prevProg));
+    }
 }
 
 bool HudFboScaler::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, int h) {
     if (ctx != ctx_) {
         ctx_ = ctx;
-        getCurrentContext_ = gl.wglGetCurrentContext;
-        deleteTextures_ = gl.glDeleteTextures;
         fbo_ = 0;
         tex_ = 0;
         texW_ = 0;
@@ -215,26 +250,33 @@ bool HudFboScaler::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, in
 
     gl.glPushAttrib(glfont::GlApi::kTextureBit);
     if (gl.glActiveTextureARB) gl.glActiveTextureARB(glfont::GlApi::kTexture0);
-
-    gl.glGenTextures(1, &tex_);
-    gl.glBindTexture(glfont::GlApi::kTexture2D, tex_);
-    gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMinFilter, glfont::GlApi::kLinear);
-    gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMagFilter, glfont::GlApi::kLinear);
-    gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapS, FboApi::kClampToEdge);
-    gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapT, FboApi::kClampToEdge);
-    gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, glfont::GlApi::kRgba, w, h, 0,
-                    glfont::GlApi::kRgba, glfont::GlApi::kUnsignedByte, nullptr);
-
+    {
+        glfont::ScopedUnbindPbo unbindPbo(gl);
+        gl.glGenTextures(1, &tex_);
+        gl.glBindTexture(glfont::GlApi::kTexture2D, tex_);
+        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMinFilter, glfont::GlApi::kLinear);
+        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMagFilter, glfont::GlApi::kLinear);
+        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapS, FboApi::kClampToEdge);
+        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapT, FboApi::kClampToEdge);
+        gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, glfont::GlApi::kRgba, w, h, 0,
+                        glfont::GlApi::kRgba, glfont::GlApi::kUnsignedByte, nullptr);
+    }
     gl.glPopAttrib();
 
-    int prev = 0;
-    api_.glGetIntegerv(FboApi::kFramebufferBinding, &prev);
+    int prevDraw = 0, prevRead = 0;
+    api_.glGetIntegerv(FboApi::kFramebufferBinding, &prevDraw);
+    api_.glGetIntegerv(FboApi::kReadFramebufferBinding, &prevRead);
     api_.glGenFramebuffers(1, &fbo_);
     api_.glBindFramebuffer(FboApi::kFramebuffer, fbo_);
     api_.glFramebufferTexture2D(FboApi::kFramebuffer, FboApi::kColorAttachment0,
                                 glfont::GlApi::kTexture2D, tex_, 0);
     unsigned int status = api_.glCheckFramebufferStatus(FboApi::kFramebuffer);
-    api_.glBindFramebuffer(FboApi::kFramebuffer, static_cast<unsigned int>(prev));
+    if (prevDraw == prevRead) {
+        api_.glBindFramebuffer(FboApi::kFramebuffer, static_cast<unsigned int>(prevDraw));
+    } else {
+        api_.glBindFramebuffer(FboApi::kDrawFramebuffer, static_cast<unsigned int>(prevDraw));
+        api_.glBindFramebuffer(FboApi::kReadFramebuffer, static_cast<unsigned int>(prevRead));
+    }
     if (status != FboApi::kFramebufferComplete) {
         core::LogMsg("[hud-fbo] FBO incomplete: 0x%X", status);
         if (fbo_) { api_.glDeleteFramebuffers(1, &fbo_); fbo_ = 0; }

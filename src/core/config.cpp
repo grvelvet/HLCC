@@ -4,13 +4,14 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <fstream>
 #include <memory>
 #include <ranges>
 #include <type_traits>
+
+#include "core/log.hpp"
 
 namespace subs {
 
@@ -92,15 +93,19 @@ std::string Config::DetectAutoLanguage() {
         };
         std::unique_ptr<std::remove_pointer_t<HKEY>, RegKeyCloser> keyGuard(rawKey);
         char buf[64]{};
-        DWORD sz = sizeof(buf);
+        DWORD sz = static_cast<DWORD>(sizeof(buf) - 1);
         DWORD type = 0;
         LSTATUS st = RegQueryValueExA(keyGuard.get(), "Language", nullptr, &type,
                                       reinterpret_cast<LPBYTE>(buf), &sz);
-        if (st == ERROR_SUCCESS && type == REG_SZ && buf[0]) {
-            return (Lower(buf) == "russian") ? "ru" : "en";
+        if (st == ERROR_SUCCESS && type == REG_SZ && sz > 0) {
+            size_t len = std::min<size_t>(sz, sizeof(buf) - 1);
+            buf[len] = '\0';
+            if (buf[0]) {
+                return (Lower(buf) == "russian") ? "ru" : "en";
+            }
         }
     }
-    return ((GetUserDefaultUILanguage() & 0xFF) == LANG_RUSSIAN) ? "ru" : "en";
+    return ((GetUserDefaultUILanguage() & 0x3FF) == LANG_RUSSIAN) ? "ru" : "en";
 }
 
 void Config::ApplyLanguage(std::string_view lang) {
@@ -129,7 +134,9 @@ std::string Config::Trim(std::string_view s) {
 
 std::string Config::Lower(std::string_view sv) {
     std::string s(sv);
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (char& c : s) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    }
     return s;
 }
 
@@ -282,10 +289,11 @@ bool Config::ApplySettingKey(const std::string& k, std::string_view v) {
 std::expected<void, std::string> Config::LoadIni(const std::string& path,
                                                  std::string_view activeGameDir,
                                                  std::string_view liblistFallbackDir) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(core::PathFromUtf8(path), std::ios::binary);
     if (!f) {
         if (sfx_creature_groups.empty()) InitDefaultExceptions();
         if (roles.empty()) InitDefaultRoles();
+        if (language == "auto" && subtitles_pattern == "subtitles*.tsv") ApplyLanguage("auto");
         return std::unexpected("Could not open INI: " + path);
     }
 
@@ -294,6 +302,7 @@ std::expected<void, std::string> Config::LoadIni(const std::string& path,
     tmp.named_colors.clear();
     tmp.roles.clear();
     bool has_roles_section = false;
+    bool has_lang_or_pattern = false;
     std::string activeLower = Lower(activeGameDir);
     std::string fbLower = Lower(liblistFallbackDir);
     std::vector<std::pair<std::string, std::string>> fbModOverrides;
@@ -317,9 +326,13 @@ std::expected<void, std::string> Config::LoadIni(const std::string& path,
         size_t eq = t.find('=');
         if (eq == std::string_view::npos) continue;
         std::string k = Lower(TrimView(t.substr(0, eq)));
+        if (k.empty()) continue;
         std::string_view v = TrimView(t.substr(eq + 1));
 
         if (section == "filtering" || section == "visual" || section == "hud" || section == "files") {
+            if ((k == "language" || k == "subtitles_pattern" || k == "titles_pattern") && !v.empty()) {
+                has_lang_or_pattern = true;
+            }
             tmp.ApplySettingKey(k, v);
         } else if (section.starts_with("mod:")) {
             std::string modName = Lower(TrimView(std::string_view(section).substr(4)));
@@ -353,11 +366,23 @@ std::expected<void, std::string> Config::LoadIni(const std::string& path,
             tmp.roles.push_back(std::move(rule));
         }
     }
+    if (f.bad()) {
+        return std::unexpected("I/O error reading INI: " + path);
+    }
     for (const auto& [ok, ov] : fbModOverrides) {
+        if ((ok == "language" || ok == "subtitles_pattern" || ok == "titles_pattern") && !ov.empty()) {
+            has_lang_or_pattern = true;
+        }
         tmp.ApplySettingKey(ok, ov);
     }
     for (const auto& [ok, ov] : activeModOverrides) {
+        if ((ok == "language" || ok == "subtitles_pattern" || ok == "titles_pattern") && !ov.empty()) {
+            has_lang_or_pattern = true;
+        }
         tmp.ApplySettingKey(ok, ov);
+    }
+    if (!has_lang_or_pattern) {
+        tmp.ApplyLanguage("auto");
     }
     if (!has_roles_section || tmp.roles.empty()) {
         tmp.InitDefaultRoles();

@@ -7,9 +7,19 @@
 namespace glfont {
 
 std::expected<void, std::string> GlApi::Load() {
-    if (loaded) return {};
     HMODULE gl = GetModuleHandleA("opengl32.dll");
-    if (!gl) return std::unexpected("opengl32.dll is not loaded");
+    if (!gl) {
+        loaded = false;
+        glMod = nullptr;
+        extCtx = nullptr;
+        return std::unexpected("opengl32.dll is not loaded");
+    }
+    if (loaded && gl == glMod) return {};
+    glMod = gl;
+    extCtx = nullptr;
+    glActiveTextureARB = nullptr;
+    glUseProgram = nullptr;
+    glBindBuffer = nullptr;
     auto gp = [gl](const char* name) { return reinterpret_cast<void*>(GetProcAddress(gl, name)); };
 
     wglGetCurrentContext = reinterpret_cast<decltype(wglGetCurrentContext)>(gp("wglGetCurrentContext"));
@@ -28,7 +38,9 @@ std::expected<void, std::string> GlApi::Load() {
     glPopClientAttrib = reinterpret_cast<decltype(glPopClientAttrib)>(gp("glPopClientAttrib"));
     glEnable = reinterpret_cast<decltype(glEnable)>(gp("glEnable"));
     glDisable = reinterpret_cast<decltype(glDisable)>(gp("glDisable"));
+    glViewport = reinterpret_cast<decltype(glViewport)>(gp("glViewport"));
     glScissor = reinterpret_cast<decltype(glScissor)>(gp("glScissor"));
+    glColorMask = reinterpret_cast<decltype(glColorMask)>(gp("glColorMask"));
     glBlendFunc = reinterpret_cast<decltype(glBlendFunc)>(gp("glBlendFunc"));
     glDepthMask = reinterpret_cast<decltype(glDepthMask)>(gp("glDepthMask"));
     glMatrixMode = reinterpret_cast<decltype(glMatrixMode)>(gp("glMatrixMode"));
@@ -52,29 +64,41 @@ std::expected<void, std::string> GlApi::Load() {
 }
 
 void GlApi::ResolveExtensions() {
-    if (!glActiveTextureARB && wglGetProcAddress) {
+    if (!wglGetCurrentContext || !wglGetProcAddress) return;
+    HGLRC cur = wglGetCurrentContext();
+    if (!cur || cur == extCtx) return;
+    extCtx = cur;
+
+    glActiveTextureARB = reinterpret_cast<decltype(glActiveTextureARB)>(
+        reinterpret_cast<void*>(wglGetProcAddress("glActiveTextureARB")));
+    if (!glActiveTextureARB) {
         glActiveTextureARB = reinterpret_cast<decltype(glActiveTextureARB)>(
-            reinterpret_cast<void*>(wglGetProcAddress("glActiveTextureARB")));
-        if (!glActiveTextureARB) {
-            glActiveTextureARB = reinterpret_cast<decltype(glActiveTextureARB)>(
-                reinterpret_cast<void*>(wglGetProcAddress("glActiveTexture")));
-        }
+            reinterpret_cast<void*>(wglGetProcAddress("glActiveTexture")));
     }
-    if (!glUseProgram && wglGetProcAddress) {
+
+    glUseProgram = reinterpret_cast<decltype(glUseProgram)>(
+        reinterpret_cast<void*>(wglGetProcAddress("glUseProgram")));
+    if (!glUseProgram) {
         glUseProgram = reinterpret_cast<decltype(glUseProgram)>(
-            reinterpret_cast<void*>(wglGetProcAddress("glUseProgram")));
-        if (!glUseProgram) {
-            glUseProgram = reinterpret_cast<decltype(glUseProgram)>(
-                reinterpret_cast<void*>(wglGetProcAddress("glUseProgramObjectARB")));
-        }
+            reinterpret_cast<void*>(wglGetProcAddress("glUseProgramObjectARB")));
+    }
+
+    glBindBuffer = reinterpret_cast<decltype(glBindBuffer)>(
+        reinterpret_cast<void*>(wglGetProcAddress("glBindBuffer")));
+    if (!glBindBuffer) {
+        glBindBuffer = reinterpret_cast<decltype(glBindBuffer)>(
+            reinterpret_cast<void*>(wglGetProcAddress("glBindBufferARB")));
     }
 }
 
-FontAtlas::~FontAtlas() {
-    if (tex_ && deleteTextures_ && getCurrentContext_ && getCurrentContext_() == ctx_) {
-        deleteTextures_(1, &tex_);
-        tex_ = 0;
+void FontAtlas::Destroy(const GlApi& gl) noexcept {
+    if (tex_ && gl.glDeleteTextures && gl.wglGetCurrentContext && gl.wglGetCurrentContext() == ctx_) {
+        gl.glDeleteTextures(1, &tex_);
     }
+    tex_ = 0;
+    ctx_ = nullptr;
+    glyphs_.clear();
+    failedGlyphs_.clear();
     DestroyGdi();
 }
 
@@ -93,13 +117,13 @@ std::expected<void, std::string> FontAtlas::EnsureReady(GlApi& gl, HGLRC ctx, co
     }
     tex_ = 0;
     ctx_ = ctx;
-    getCurrentContext_ = gl.wglGetCurrentContext;
-    deleteTextures_ = gl.glDeleteTextures;
     face_ = faceName;
     tall_ = tall;
     italic_ = italic;
     bold_ = bold;
+    atlasSize_ = (tall > 48) ? kLargeAtlasSize : kDefaultAtlasSize;
     glyphs_.clear();
+    failedGlyphs_.clear();
     penX_ = 1;
     penY_ = 1;
     rowH_ = 0;
@@ -108,7 +132,7 @@ std::expected<void, std::string> FontAtlas::EnsureReady(GlApi& gl, HGLRC ctx, co
         return std::unexpected(gdiRes.error());
     }
 
-    std::vector<uint8_t> atlasRgba(static_cast<size_t>(kAtlasSize) * kAtlasSize * 4, 0);
+    std::vector<uint8_t> atlasRgba(static_cast<size_t>(atlasSize_) * atlasSize_ * 4, 0);
     std::span<uint8_t> atlasSpan(atlasRgba);
     auto bake = [&](wchar_t ch) { RasterizeIntoBuffer(ch, atlasSpan); };
 
@@ -122,6 +146,7 @@ std::expected<void, std::string> FontAtlas::EnsureReady(GlApi& gl, HGLRC ctx, co
     }
 
     gl.glPushClientAttrib(GlApi::kClientAllAttribBits);
+    ScopedUnbindPbo unbindPbo(gl);
     gl.glPixelStorei(GlApi::kUnpackAlignment, 1);
     gl.glPixelStorei(GlApi::kUnpackRowLength, 0);
     gl.glPixelStorei(GlApi::kUnpackSkipRows, 0);
@@ -133,7 +158,7 @@ std::expected<void, std::string> FontAtlas::EnsureReady(GlApi& gl, HGLRC ctx, co
     gl.glTexParameteri(GlApi::kTexture2D, GlApi::kTexMagFilter, GlApi::kLinear);
     gl.glTexParameteri(GlApi::kTexture2D, GlApi::kTexWrapS, GlApi::kClamp);
     gl.glTexParameteri(GlApi::kTexture2D, GlApi::kTexWrapT, GlApi::kClamp);
-    gl.glTexImage2D(GlApi::kTexture2D, 0, GlApi::kRgba, kAtlasSize, kAtlasSize, 0,
+    gl.glTexImage2D(GlApi::kTexture2D, 0, GlApi::kRgba, atlasSize_, atlasSize_, 0,
                     GlApi::kRgba, GlApi::kUnsignedByte, atlasRgba.data());
     gl.glPopClientAttrib();
     if (tex_ == 0) return std::unexpected("glGenTextures returned 0");
@@ -143,7 +168,10 @@ std::expected<void, std::string> FontAtlas::EnsureReady(GlApi& gl, HGLRC ctx, co
 const Glyph* FontAtlas::GetGlyph(GlApi& gl, wchar_t ch) {
     auto it = glyphs_.find(ch);
     if (it != glyphs_.end()) return &it->second;
-    return RasterizeAndUpload(gl, ch);
+    if (failedGlyphs_.contains(ch)) return nullptr;
+    const Glyph* g = RasterizeAndUpload(gl, ch);
+    if (!g) failedGlyphs_.insert(ch);
+    return g;
 }
 
 int FontAtlas::MeasureWidth(GlApi& gl, const std::wstring& s) {
@@ -160,6 +188,13 @@ void FontAtlas::DrawText(GlApi& gl, int x, int y, const std::wstring& s, uint8_t
                          bool shadow, bool glow,
                          uint8_t gr, uint8_t gg, uint8_t gb, uint8_t ga) {
     if (s.empty() || !tex_) return;
+    // Ensure all glyphs exist in the atlas before entering glBegin(GL_QUADS).
+    for (wchar_t ch : s) {
+        if (ch == L'\r' || ch == L'\n') continue;
+        if (!glyphs_.contains(ch) && !failedGlyphs_.contains(ch)) {
+            (void)GetGlyph(gl, ch);
+        }
+    }
     gl.glBindTexture(GlApi::kTexture2D, tex_);
     gl.glBegin(GlApi::kQuads);
 
@@ -289,12 +324,12 @@ bool FontAtlas::RasterizeGlyphPixels(wchar_t ch, int& outAdv, int& outW, int& ou
 }
 
 bool FontAtlas::AllocAtlasSlot(int w, int h, int& outX, int& outY) {
-    if (penX_ + w + 1 > kAtlasSize) {
+    if (penX_ + w + 1 > atlasSize_) {
         penX_ = 1;
         penY_ += rowH_ + 1;
         rowH_ = 0;
     }
-    if (penY_ + h + 1 > kAtlasSize) return false;
+    if (penY_ + h + 1 > atlasSize_) return false;
     outX = penX_;
     outY = penY_;
     penX_ += w + 1;
@@ -304,10 +339,10 @@ bool FontAtlas::AllocAtlasSlot(int w, int h, int& outX, int& outY) {
 
 void FontAtlas::StoreGlyph(wchar_t ch, int ax, int ay, int adv, int w, int h) {
     Glyph g;
-    g.u0 = static_cast<float>(ax) / static_cast<float>(kAtlasSize);
-    g.v0 = static_cast<float>(ay) / static_cast<float>(kAtlasSize);
-    g.u1 = static_cast<float>(ax + w) / static_cast<float>(kAtlasSize);
-    g.v1 = static_cast<float>(ay + h) / static_cast<float>(kAtlasSize);
+    g.u0 = static_cast<float>(ax) / static_cast<float>(atlasSize_);
+    g.v0 = static_cast<float>(ay) / static_cast<float>(atlasSize_);
+    g.u1 = static_cast<float>(ax + w) / static_cast<float>(atlasSize_);
+    g.v1 = static_cast<float>(ay + h) / static_cast<float>(atlasSize_);
     g.xOff = -kGlyphPad;
     g.yOff = -kTopPad;
     g.w = w;
@@ -322,11 +357,14 @@ void FontAtlas::RasterizeIntoBuffer(wchar_t ch, std::span<uint8_t> atlasRgba) {
     std::vector<uint8_t> tmp;
     if (!RasterizeGlyphPixels(ch, adv, w, h, tmp)) return;
     int ax = 0, ay = 0;
-    if (!AllocAtlasSlot(w, h, ax, ay)) return;
+    if (!AllocAtlasSlot(w, h, ax, ay)) {
+        failedGlyphs_.insert(ch);
+        return;
+    }
     std::span<const uint8_t> src(tmp);
     for (int row = 0; row < h; ++row) {
         auto srcRow = src.subspan(static_cast<size_t>(row) * w * 4, static_cast<size_t>(w) * 4);
-        auto dstRow = atlasRgba.subspan((static_cast<size_t>(ay + row) * kAtlasSize + ax) * 4, static_cast<size_t>(w) * 4);
+        auto dstRow = atlasRgba.subspan((static_cast<size_t>(ay + row) * atlasSize_ + ax) * 4, static_cast<size_t>(w) * 4);
         std::ranges::copy(srcRow, dstRow.begin());
     }
     StoreGlyph(ch, ax, ay, adv, w, h);
@@ -341,6 +379,7 @@ const Glyph* FontAtlas::RasterizeAndUpload(GlApi& gl, wchar_t ch) {
 
     if (tex_ && gl.glTexSubImage2D) {
         gl.glPushClientAttrib(GlApi::kClientAllAttribBits);
+        ScopedUnbindPbo unbindPbo(gl);
         gl.glPixelStorei(GlApi::kUnpackAlignment, 1);
         gl.glPixelStorei(GlApi::kUnpackRowLength, 0);
         gl.glPixelStorei(GlApi::kUnpackSkipRows, 0);

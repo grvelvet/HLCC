@@ -1,5 +1,26 @@
 # Changelog
 
+## v1.2.1 (2026-12-14)
+### Deep Engineering Audit Fixes (Core, Render, GoldSrc, Proxy, Tools & CI)
+- **GoldSrc & Proxy (`src/goldsrc/`, `src/proxy/`)**:
+  - Eliminated OS Loader Lock deadlock in `version_proxy.cpp` (replaced `InitOnceExecuteOnce` around `LoadLibraryW` with lock-free `std::atomic<HMODULE>` CAS) and removed all disk I/O / logging from `DllMain` (`InitMod` passes `inDllMain = true`).
+  - Added clean shutdown barrier (`ShutdownMod`/`IsShuttingDown`) on `DLL_PROCESS_DETACH` and immortal `EngineContext& g_ctx` allocation to prevent static-destructor UAF while hooks are live.
+  - Hardened `InstallInlineHook` (pre-patch `publishOrig`, atomic 8-byte `InterlockedCompareExchange64`, `VirtualQuery` readability, short-function terminator & `rel8`/`rel16` guards), `InsnLen32` (`0x67`, `0x0F 38/3A`, `modrm_len` off-by-one), and `FindFunctionByStringXref` (PE bounds & opcode validation).
+  - Hooked `LoadLibraryA/W` and `LoadLibraryExA/W` with exact basename matching (`hw.dll`, `client.dll`, `opengl32.dll`), `LOAD_LIBRARY_AS_DATAFILE*` filtering, and `GetLastError()` preservation.
+  - Fixed `TryHookClient` not to wipe `hw.dll`-owned hooks on client reload, cached `clientEngfuncs` before patching `Initialize`, and hardened `FindClientEngfuncs` with instruction-aligned scanning and writable-page verification.
+  - Synchronized cross-thread state (`engfuncs`, `screenW/H`, `viewOrg` under `viewLock`, `hudSprHandles` under `sprLock`, atomic `orig*` and `HevRestore::prevHealth`), added sub-ms `clockFracMs` for >1000 FPS, preserved console overrides across hot-reload, and trusted `Flashlight` usermsg when hooked.
+  - Hardened `GetEntityModelName` (`if (!ent)` guard, page-safe `ReadSafeCString`, called off-lock) and replaced the mutable `Hook_TextMessageGet` ring buffer with an immutable `static const client_textmessage_t`.
+- **Render (`src/render/`)**:
+  - Removed GL/ICD calls from static destructors (`~FontAtlas`, `~HudFboScaler`, `~GlFlashlight` defaulted; explicit `Destroy(gl)` retained) and added per-`HGLRC` extension resolution (`GlApi`, `FboApi`, `GlFlashApi`).
+  - Added `ScopedUnbindPbo`, `glViewport`/`glColorMask`/FBO/texture-matrix preservation, re-entrant `HudFboScaler` pause depth, vertical corner clamping, and MSAA/blit error guards in `GlFlashlight`.
+  - Synced `DrawActiveTitles` to `CaptionState::gameMs` and respected title RGB colors; pre-ensured glyphs in `FontAtlas::DrawText` before `glBegin` with dynamic 2048px atlas for large fonts and failed-glyph caching.
+- **Core (`src/core/`)**:
+  - Switched `log.cpp` to trivially-destructible `SRWLOCK` + off-lock formatting + Unicode `_wfopen`/`PathFromUtf8`, and fixed `ParseCmdlineGameDir` quote handling.
+  - Added full Unicode path support (`PathFromUtf8`/`WideToUtf8`/`FindFirstFileW`), `f.bad()` checks, empty INI key rejection, `REG_SZ` NUL-termination, and ASCII-only case helpers in `config.cpp` and `database.cpp`.
+  - Moved disk I/O off `SRWLOCK` in `ReloadAllFromDisk`, added automatic DB reload on language/pattern/fallback changes and page-cache invalidation on font/style changes, and fixed `text_layout.hpp` multi-page word wrapping and duration reservation.
+- **Tools, Build, CI & Tests (`tools/dict_tool.py`, `src/build.bat`, `.github/workflows/build.yml`, `tests/core_tests.cpp`)**:
+  - Hardened `dict_tool.py` (`--retranscribe` merge, atomic writes, WAV/PyAV/zip-bomb/URL/TSV validation, TUI EOF/`Ctrl+C` handling), made `src/build.bat` cwd-independent, aligned CI TSV checks with C++, and added regression tests #12–#15 with RAII temp dirs.
+
 ## v1.2 (2026-12-06)
 ### Isolated `hlcc/` Layout & Modder Dictionary Tool
 - **Self-Contained `hlcc/` Directory**:

@@ -18,8 +18,9 @@ constexpr int kSndStop        = 0x20;
 constexpr int kSndChangeVol   = 0x40;
 constexpr int kSndChangePitch = 0x80;
 
-bool TraceHeightClear(event_api_t* ev, const float* origin, float zOff, int flags, float& outBestFrac) {
-    float start[3] = {g_ctx.viewOrg[0], g_ctx.viewOrg[1], g_ctx.viewOrg[2]};
+bool TraceHeightClear(event_api_t* ev, const float viewSnap[3], const float* origin,
+                      float zOff, int flags, float& outBestFrac) {
+    float start[3] = {viewSnap[0], viewSnap[1], viewSnap[2]};
     float end[3]   = {origin[0], origin[1], origin[2] + zOff};
     float dx = end[0] - start[0];
     float dy = end[1] - start[1];
@@ -44,7 +45,7 @@ bool TraceHeightClear(event_api_t* ev, const float* origin, float zOff, int flag
 
 bool IsReadablePtr(const void* p, size_t bytes) noexcept {
     uintptr_t addr = reinterpret_cast<uintptr_t>(p);
-    if (addr < 0x10000) return false;
+    if (addr < 0x10000 || addr > UINTPTR_MAX - bytes) return false;
     MEMORY_BASIC_INFORMATION mbi{};
     if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0) return false;
     if (mbi.State != MEM_COMMIT) return false;
@@ -55,22 +56,49 @@ bool IsReadablePtr(const void* p, size_t bytes) noexcept {
     return addr + bytes <= regionEnd;
 }
 
-// cl_entity_t::model is at +0x0B94 and model_t::name is char[64] at +0x0000 in GoldSrc x86.
-std::string GetEntityModelName(int entnum) {
-    if (entnum <= 0 || !g_ctx.engfuncs || !g_ctx.engfuncs->GetEntityByIndex) return {};
-    const void* ent = g_ctx.engfuncs->GetEntityByIndex(entnum);
-    if (!IsReadablePtr(static_cast<const uint8_t*>(ent) + 0x0B94, sizeof(const char*))) return {};
-    const char* mdl = *reinterpret_cast<const char* const*>(static_cast<const uint8_t*>(ent) + 0x0B94);
-    if (!IsReadablePtr(mdl, 1)) return {};
-    size_t len = ::strnlen(mdl, 64);
-    return subs::Config::Lower(std::string_view(mdl, len));
+// Safely reads up to maxLen bytes of a NUL-terminated string across page boundaries.
+std::string ReadSafeCString(const char* p, size_t maxLen) {
+    std::string out;
+    uintptr_t cur = reinterpret_cast<uintptr_t>(p);
+    if (cur < 0x10000) return out;
+    constexpr DWORD kReadMask = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                                PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    while (out.size() < maxLen) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(reinterpret_cast<const void*>(cur), &mbi, sizeof(mbi)) == 0) break;
+        if (mbi.State != MEM_COMMIT) break;
+        if ((mbi.Protect & kReadMask) == 0 || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) break;
+        uintptr_t regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (cur >= regionEnd) break;
+        size_t chunk = std::min<size_t>(maxLen - out.size(), static_cast<size_t>(regionEnd - cur));
+        const char* cp = reinterpret_cast<const char*>(cur);
+        for (size_t i = 0; i < chunk; ++i) {
+            if (cp[i] == '\0') return out;
+            out.push_back(cp[i]);
+        }
+        cur += chunk;
+    }
+    return out;
 }
 
-void ResolveSpecialistTagFromEntity(core::ActiveCaption& cap, int entnum, bool isRu) {
-    if (cap.cat != subs::RoleCat::NPC) return;
+// cl_entity_t::model is at +0x0B94 and model_t::name is char[64] at +0x0000 in GoldSrc x86.
+std::string GetEntityModelName(int entnum) {
+    cl_enginefunc_t* eng = g_ctx.engfuncs.load(std::memory_order_acquire);
+    if (entnum <= 0 || !eng || !eng->GetEntityByIndex) return {};
+    const void* ent = eng->GetEntityByIndex(entnum);
+    if (!ent) return {};
+    const uint8_t* entBytes = static_cast<const uint8_t*>(ent);
+    if (!IsReadablePtr(entBytes + 0x0B94, sizeof(const char*))) return {};
+    const char* mdl = *reinterpret_cast<const char* const*>(entBytes + 0x0B94);
+    if (!mdl) return {};
+    std::string name = ReadSafeCString(mdl, 64);
+    if (name.empty()) return {};
+    return subs::Config::Lower(name);
+}
+
+void ApplySpecialistTagFromModel(core::ActiveCaption& cap, std::string_view mdl, bool isRu) {
+    if (mdl.empty() || cap.cat != subs::RoleCat::NPC) return;
     if (!cap.text.starts_with(L"[HECU]")) return;
-    std::string mdl = GetEntityModelName(entnum);
-    if (mdl.empty()) return;
     if (mdl.contains("medic")) {
         cap.text.replace(0, 6, isRu ? L"[\u041C\u0435\u0434\u0438\u043A]" : L"[Medic]");
     } else if (mdl.contains("torch")) {
@@ -111,8 +139,9 @@ float ComputeAudibleMaxDist(float fvol, float minVol, float attenuation) noexcep
 }
 
 uint32_t ProbeWavDurationMs(const char* rawSfxName) {
+    cl_enginefunc_t* eng = g_ctx.engfuncs.load(std::memory_order_acquire);
     if (!rawSfxName || !*rawSfxName || rawSfxName[0] == '!') return 0;
-    if (!g_ctx.engfuncs || !g_ctx.engfuncs->COM_LoadFile || !g_ctx.engfuncs->COM_FreeFile) return 0;
+    if (!eng || !eng->COM_LoadFile || !eng->COM_FreeFile) return 0;
 
     std::string key = subs::Database::NormalizeKey(rawSfxName);
     if (key.empty()) return 0;
@@ -147,7 +176,7 @@ uint32_t ProbeWavDurationMs(const char* rawSfxName) {
 
     uint32_t durMs = 0;
     int len = 0;
-    if (uint8_t* buf = g_ctx.engfuncs->COM_LoadFile(vfsPath.c_str(), 5, &len)) {
+    if (uint8_t* buf = eng->COM_LoadFile(vfsPath.c_str(), 5, &len)) {
         if (len >= 44 && std::memcmp(buf, "RIFF", 4) == 0 && std::memcmp(buf + 8, "WAVE", 4) == 0) {
             uint32_t avgBytesPerSec = 0;
             uint32_t dataBytes = 0;
@@ -171,7 +200,7 @@ uint32_t ProbeWavDurationMs(const char* rawSfxName) {
                 durMs = static_cast<uint32_t>(std::clamp<uint64_t>(ms, 1400ULL, 90000ULL));
             }
         }
-        g_ctx.engfuncs->COM_FreeFile(buf);
+        eng->COM_FreeFile(buf);
     }
 
     AcquireSRWLockExclusive(&st.lock);
@@ -183,11 +212,19 @@ uint32_t ProbeWavDurationMs(const char* rawSfxName) {
 // Returns an audibility multiplier from line-of-sight occlusion:
 // 1.0 = clear sightline, 0.70 = behind glass, 0.35 = behind solid wall/corner.
 float ComputeOcclusionFactor(const float* origin) {
-    if (!g_ctx.engfuncs || !g_ctx.engfuncs->pEventAPI ||
-        !g_ctx.engfuncs->pEventAPI->EV_PlayerTrace || !g_ctx.hasViewOrg) {
+    cl_enginefunc_t* eng = g_ctx.engfuncs.load(std::memory_order_acquire);
+    if (!eng || !eng->pEventAPI ||
+        !eng->pEventAPI->EV_PlayerTrace || !g_ctx.hasViewOrg.load(std::memory_order_acquire)) {
         return 1.0f;
     }
-    event_api_t* ev = g_ctx.engfuncs->pEventAPI;
+    float viewSnap[3] = {0.0f, 0.0f, 0.0f};
+    AcquireSRWLockShared(&g_ctx.viewLock);
+    viewSnap[0] = g_ctx.viewOrg[0];
+    viewSnap[1] = g_ctx.viewOrg[1];
+    viewSnap[2] = g_ctx.viewOrg[2];
+    ReleaseSRWLockShared(&g_ctx.viewLock);
+
+    event_api_t* ev = eng->pEventAPI;
     bool hasPM = (ev->EV_PushPMStates && ev->EV_PopPMStates && ev->EV_SetTraceHull);
     if (hasPM) {
         ev->EV_PushPMStates();
@@ -195,8 +232,8 @@ float ComputeOcclusionFactor(const float* origin) {
     }
 
     auto probePass = [&](int flags, float& bestFrac) -> bool {
-        if (TraceHeightClear(ev, origin, 48.0f, flags, bestFrac)) return true;
-        if (TraceHeightClear(ev, origin, 16.0f, flags, bestFrac)) return true;
+        if (TraceHeightClear(ev, viewSnap, origin, 48.0f, flags, bestFrac)) return true;
+        if (TraceHeightClear(ev, viewSnap, origin, 16.0f, flags, bestFrac)) return true;
         return false;
     };
 
@@ -214,8 +251,8 @@ float ComputeOcclusionFactor(const float* origin) {
 
 void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* origin,
                  float fvol, float attenuation, int flags) {
-    if (!g_ctx.clientHooked) {
-        if (HMODULE cl = GetModuleHandleA("client.dll")) TryHookClient(cl);
+    if (!g_ctx.clientHooked.load(std::memory_order_acquire)) {
+        if (HMODULE cl = GetModuleHandleW(L"client.dll")) TryHookClient(cl);
     }
     if (!sfx || reinterpret_cast<uintptr_t>(sfx) < 0x10000) return;
 
@@ -295,6 +332,16 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
         return;
     }
 
+    bool hasView = g_ctx.hasViewOrg.load(std::memory_order_acquire);
+    float viewSnap[3] = {0.0f, 0.0f, 0.0f};
+    if (hasView) {
+        AcquireSRWLockShared(&g_ctx.viewLock);
+        viewSnap[0] = g_ctx.viewOrg[0];
+        viewSnap[1] = g_ctx.viewOrg[1];
+        viewSnap[2] = g_ctx.viewOrg[2];
+        ReleaseSRWLockShared(&g_ctx.viewLock);
+    }
+
     bool originZero = (!origin || (origin[0] == 0.0f && origin[1] == 0.0f && origin[2] == 0.0f));
     bool ambientSpecial = (norm.starts_with("tride/") ||
                            norm.starts_with("nihilanth/") ||
@@ -311,7 +358,7 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
     bool isGlobal = (cat == subs::RoleCat::HEV) ||
                     (cat == subs::RoleCat::VOX && (fvol >= 0.8f || attenuation <= 0.8f)) ||
                     (attenuation <= 0.01f) ||
-                    originZero || !g_ctx.hasViewOrg || ambientSpecial;
+                    originZero || !hasView || ambientSpecial;
 
     bool isHgrunt = (norm.starts_with("hg_") || norm.starts_with("hgrunt/") ||
                      norm.starts_with("fg_") || norm.starts_with("fgrunt/") ||
@@ -323,10 +370,10 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
     float dist = 0.0f;
     float occFactor = 1.0f;
     float perceivedVol = fvol;
-    if (!isGlobal && origin && g_ctx.hasViewOrg) {
-        float dx = origin[0] - g_ctx.viewOrg[0];
-        float dy = origin[1] - g_ctx.viewOrg[1];
-        float dz = origin[2] - g_ctx.viewOrg[2];
+    if (!isGlobal && origin && hasView) {
+        float dx = origin[0] - viewSnap[0];
+        float dy = origin[1] - viewSnap[1];
+        float dz = origin[2] - viewSnap[2];
         dist = std::sqrt(dx * dx + dy * dy + dz * dz);
 
         bool shouldCheckOcc = checkOcc && !isNoOcc && !(isHgrunt && dist <= 750.0f);
@@ -363,6 +410,12 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
                 return;
             }
         }
+    }
+
+    // Query entity model BEFORE taking exclusive st.lock (avoids engine/VirtualQuery calls under lock).
+    std::string entityModel;
+    if (cat == subs::RoleCat::NPC && wtext.starts_with(L"[HECU]")) {
+        entityModel = GetEntityModelName(entnum);
     }
 
     AcquireSRWLockExclusive(&st.lock);
@@ -421,7 +474,7 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
     cap.key = norm;
     cap.entnum = entnum;
     cap.channel = entchannel;
-    ResolveSpecialistTagFromEntity(cap, entnum, st.cfg.language == "ru");
+    ApplySpecialistTagFromModel(cap, entityModel, st.cfg.language == "ru");
     if (!isGlobal && !isNoOcc && origin && !originZero) {
         cap.hasOrigin = true;
         cap.origin[0] = origin[0];
@@ -445,19 +498,26 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
 
 void __cdecl Hook_S_StartDynamicSound(int entnum, int entchannel, sfx_t* sfx, float* origin,
                                       float fvol, float attenuation, int flags, int pitch) {
-    HandleSound(entnum, entchannel, false, sfx, origin, fvol, attenuation, flags);
-    if (g_ctx.origDynSound) g_ctx.origDynSound(entnum, entchannel, sfx, origin, fvol, attenuation, flags, pitch);
+    auto orig = LoadFn<FnStartSound>(g_ctx.origDynSound);
+    if (!IsShuttingDown()) {
+        HandleSound(entnum, entchannel, false, sfx, origin, fvol, attenuation, flags);
+    }
+    if (orig) orig(entnum, entchannel, sfx, origin, fvol, attenuation, flags, pitch);
 }
 
 void __cdecl Hook_S_StartStaticSound(int entnum, int entchannel, sfx_t* sfx, float* origin,
                                      float fvol, float attenuation, int flags, int pitch) {
-    HandleSound(entnum, entchannel, true, sfx, origin, fvol, attenuation, flags);
-    if (g_ctx.origStatSound) g_ctx.origStatSound(entnum, entchannel, sfx, origin, fvol, attenuation, flags, pitch);
+    auto orig = LoadFn<FnStartSound>(g_ctx.origStatSound);
+    if (!IsShuttingDown()) {
+        HandleSound(entnum, entchannel, true, sfx, origin, fvol, attenuation, flags);
+    }
+    if (orig) orig(entnum, entchannel, sfx, origin, fvol, attenuation, flags, pitch);
 }
 
 client_textmessage_t* __cdecl Hook_TextMessageGet(const char* pName) {
-    client_textmessage_t* orig = g_ctx.origTextMsgGet ? g_ctx.origTextMsgGet(pName) : nullptr;
-    if (!orig || !pName || !pName[0]) return orig;
+    auto origFn = LoadFn<FnTextMsgGet>(g_ctx.origTextMsgGet);
+    client_textmessage_t* orig = origFn ? origFn(pName) : nullptr;
+    if (IsShuttingDown() || !orig || !pName || !pName[0]) return orig;
 
     std::string key = subs::Database::UpperTrimTitleKey(pName);
 
@@ -483,7 +543,7 @@ client_textmessage_t* __cdecl Hook_TextMessageGet(const char* pName) {
     at.r = orig->r1;
     at.g = orig->g1;
     at.b = orig->b1;
-    at.start_ms = GetTickCount64();
+    at.start_ms = st.gameMs;
 
     double fin = std::max(0.2, static_cast<double>(orig->fadein)) * 1000.0;
     double fout = std::max(0.2, static_cast<double>(orig->fadeout)) * 1000.0;
@@ -504,23 +564,20 @@ client_textmessage_t* __cdecl Hook_TextMessageGet(const char* pName) {
     st.activeTitles.push_back(std::move(at));
     if (st.activeTitles.size() > 8) st.activeTitles.erase(st.activeTitles.begin());
 
-    // Protected by exclusive st.lock acquired above.
-    static client_textmessage_t s_suppressed[32];
-    static unsigned s_suppressedIdx = 0;
-    client_textmessage_t& sup = s_suppressed[s_suppressedIdx++ & 31];
-    sup = *orig;
-    sup.effect = 0;
-    sup.r1 = sup.g1 = sup.b1 = sup.a1 = 0;
-    sup.r2 = sup.g2 = sup.b2 = sup.a2 = 0;
-    sup.fadein = 0.0f;
-    sup.fadeout = 0.0f;
-    sup.holdtime = 0.0f;
-    sup.fxtime = 0.0f;
-    sup.pName = "";
-    sup.pMessage = "";
+    // Immutable zero-alpha empty message; GoldSrc only reads fields from this pointer.
+    static const client_textmessage_t kSuppressedTitle = {
+        0,                  // effect
+        0, 0, 0, 0,         // r1, g1, b1, a1
+        0, 0, 0, 0,         // r2, g2, b2, a2
+        -1.0f, -1.0f,       // x, y
+        0.0f, 0.0f,         // fadein, fadeout
+        0.0f, 0.0f,         // holdtime, fxtime
+        "",                 // pName
+        ""                  // pMessage
+    };
 
     ReleaseSRWLockExclusive(&st.lock);
-    return &sup;
+    return const_cast<client_textmessage_t*>(&kSuppressedTitle);
 }
 
 } // namespace goldsrc

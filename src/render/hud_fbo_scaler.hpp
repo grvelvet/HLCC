@@ -17,14 +17,17 @@
 namespace hud_fbo {
 
 struct FboApi {
-    static constexpr unsigned int kFramebuffer         = 0x8D40;
-    static constexpr unsigned int kFramebufferBinding  = 0x8CA6;
-    static constexpr unsigned int kColorAttachment0    = 0x8CE0;
-    static constexpr unsigned int kFramebufferComplete = 0x8CD5;
-    static constexpr unsigned int kClampToEdge         = 0x812F;
-    static constexpr unsigned int kOne                 = 1;
-    static constexpr unsigned int kOneMinusSrcAlpha    = 0x0303;
-    static constexpr unsigned int kColorBufferBit      = 0x00004000;
+    static constexpr unsigned int kFramebuffer            = 0x8D40;
+    static constexpr unsigned int kReadFramebuffer        = 0x8CA8;
+    static constexpr unsigned int kDrawFramebuffer        = 0x8CA9;
+    static constexpr unsigned int kFramebufferBinding     = 0x8CA6;
+    static constexpr unsigned int kReadFramebufferBinding = 0x8CAA;
+    static constexpr unsigned int kColorAttachment0       = 0x8CE0;
+    static constexpr unsigned int kFramebufferComplete    = 0x8CD5;
+    static constexpr unsigned int kClampToEdge            = 0x812F;
+    static constexpr unsigned int kOne                    = 1;
+    static constexpr unsigned int kOneMinusSrcAlpha       = 0x0303;
+    static constexpr unsigned int kColorBufferBit         = 0x00004000;
 
     void(APIENTRY* glGenFramebuffers)(int, unsigned int*) = nullptr;
     void(APIENTRY* glDeleteFramebuffers)(int, const unsigned int*) = nullptr;
@@ -35,35 +38,35 @@ struct FboApi {
     void(APIENTRY* glClearColor)(float, float, float, float) = nullptr;
     void(APIENTRY* glClear)(unsigned int) = nullptr;
 
-    bool tried = false;
+    HGLRC loadedCtx = nullptr;
     bool ok = false;
 
-    bool EnsureLoaded(const glfont::GlApi& gl);
+    bool EnsureLoaded(const glfont::GlApi& gl, HGLRC ctx);
 };
 
 class HudFboScaler {
 public:
-    ~HudFboScaler();
+    ~HudFboScaler() = default;
     void Destroy(const glfont::GlApi& gl) noexcept;
-    bool BeginCapture(const glfont::GlApi& gl, HGLRC ctx, int w, int h);
+    bool BeginCapture(glfont::GlApi& gl, HGLRC ctx, int w, int h);
     void EndCapture();
     bool IsCapturing() const noexcept { return capturing_; }
     void PauseCapture();
     void ResumeCapture();
-    void CompositeScaled(const glfont::GlApi& gl, int w, int h, float scale);
+    void CompositeScaled(glfont::GlApi& gl, int w, int h, float scale);
 
 private:
     bool EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, int h);
 
     FboApi api_{};
     HGLRC ctx_ = nullptr;
-    HGLRC(WINAPI* getCurrentContext_)() = nullptr;
-    void(APIENTRY* deleteTextures_)(glfont::GlApi::GLsizei, const glfont::GlApi::GLuint*) = nullptr;
     unsigned int fbo_ = 0;
     unsigned int tex_ = 0;
     int texW_ = 0;
     int texH_ = 0;
-    int prevFbo_ = 0;
+    int prevDrawFbo_ = 0;
+    int prevReadFbo_ = 0;
+    int pauseDepth_ = 0;
     bool capturing_ = false;
     bool failed_ = false;
 };

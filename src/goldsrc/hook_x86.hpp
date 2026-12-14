@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +21,7 @@ inline T ReadUnaligned(std::span<const uint8_t> bytes) {
 }
 
 size_t InsnLen32(std::span<const uint8_t> code);
-void* InstallInlineHook(void* target, void* detour);
+void* InstallInlineHook(void* target, void* detour, std::atomic<void*>* publishOrig = nullptr);
 void* FindFunctionByStringXref(HMODULE mod, std::string_view needle);
 
 } // namespace hook

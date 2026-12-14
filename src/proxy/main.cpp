@@ -7,10 +7,12 @@
 
 #include "goldsrc/engine_hooks.hpp"
 
-BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID lpvReserved) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
         goldsrc::InitMod();
+    } else if (reason == DLL_PROCESS_DETACH) {
+        goldsrc::ShutdownMod(lpvReserved != nullptr);
     }
     return TRUE;
 }

@@ -16,6 +16,12 @@ struct SubtitleEntry {
     std::string text;
 };
 
+struct ReloadResult {
+    bool subsLoaded = false;
+    bool titlesLoaded = false;
+    bool titlesCleared = false;
+};
+
 class Database {
 public:
     StringMap<SubtitleEntry> subtitles;
@@ -30,7 +36,7 @@ public:
 
     std::expected<size_t, std::string> LoadSubtitlesTsv(const std::string& path);
     std::expected<size_t, std::string> LoadTitlesTsv(const std::string& path);
-    void ReloadAll(const std::string& exeDir, const std::string& gameDir, const Config& cfg);
+    ReloadResult ReloadAll(const std::string& exeDir, const std::string& gameDir, const Config& cfg);
     const SubtitleEntry* FindSubtitle(std::string_view rawKey, std::string& outNorm) const;
 };
 

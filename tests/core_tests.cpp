@@ -12,6 +12,20 @@
 
 namespace {
 
+struct TempDirGuard {
+    std::filesystem::path dir;
+    explicit TempDirGuard(std::filesystem::path d) : dir(std::move(d)) {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir, ec);
+        assert(!ec);
+    }
+    ~TempDirGuard() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+};
+
 std::string ResolveRootDir(int argc, char** argv) {
     if (argc >= 2 && argv[1] && argv[1][0]) {
         return argv[1];
@@ -25,7 +39,8 @@ void TestConfigAndModProfiles(const std::string& root) {
     const std::string iniPath = root + "\\subtitles.ini";
 
     subs::Config cfgValve;
-    assert(cfgValve.LoadIni(iniPath, "valve", "").has_value());
+    bool okValve = cfgValve.LoadIni(iniPath, "valve", "").has_value();
+    assert(okValve);
     assert(cfgValve.enable_hev == true);
     assert(cfgValve.restore_unused_hev == true);
     assert(cfgValve.captions_mode == "full");
@@ -33,26 +48,30 @@ void TestConfigAndModProfiles(const std::string& root) {
     assert(cfgValve.hud_scale >= 0.99f && cfgValve.hud_scale <= 1.01f);
 
     subs::Config cfgBshift;
-    assert(cfgBshift.LoadIni(iniPath, "bshift", "").has_value());
+    bool okBshift = cfgBshift.LoadIni(iniPath, "bshift", "").has_value();
+    assert(okBshift);
     assert(cfgBshift.enable_hev == false);
     assert(cfgBshift.restore_unused_hev == false);
     assert(cfgBshift.hud_compact_armor == true);
     assert(cfgBshift.hud_scale > 1.4f && cfgBshift.hud_scale < 1.6f);
 
     subs::Config cfgGearbox;
-    assert(cfgGearbox.LoadIni(iniPath, "gearbox", "").has_value());
+    bool okGearbox = cfgGearbox.LoadIni(iniPath, "gearbox", "").has_value();
+    assert(okGearbox);
     assert(cfgGearbox.enable_hev == false);
     assert(cfgGearbox.hud_compact_armor == true);
     assert(cfgGearbox.enable_gl_flashlight == false);
 
     subs::Config cfgMmod;
-    assert(cfgMmod.LoadIni(iniPath, "hl1mmod", "valve").has_value());
+    bool okMmod = cfgMmod.LoadIni(iniPath, "hl1mmod", "valve").has_value();
+    assert(okMmod);
     assert(cfgMmod.hud_scale >= 0.99f && cfgMmod.hud_scale <= 1.01f);
     assert(cfgMmod.enable_gl_flashlight == false);
 
     // captions_mode toggling
     assert(cfgValve.IsCategoryEnabled(subs::RoleCat::SFX));
-    assert(cfgValve.ApplySettingKey("captions_mode", "dialogue"));
+    bool okMode = cfgValve.ApplySettingKey("captions_mode", "dialogue");
+    assert(okMode);
     assert(cfgValve.captions_mode == "dialogue");
     assert(!cfgValve.IsCategoryEnabled(subs::RoleCat::SFX));
     assert(!cfgValve.IsCategoryEnabled(subs::RoleCat::SFX_DANGER));
@@ -63,7 +82,8 @@ void TestConfigAndModProfiles(const std::string& root) {
 
 void TestDatabaseAndLayout(const std::string& root) {
     subs::Config cfg;
-    assert(cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value());
+    bool okLoad = cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value();
+    assert(okLoad);
     cfg.ApplyLanguage("ru");
 
     subs::Database db;
@@ -94,7 +114,8 @@ void TestDatabaseAndLayout(const std::string& root) {
 
 void TestAllyEnemyColors(const std::string& root) {
     subs::Config cfg;
-    assert(cfg.LoadIni(root + "\\subtitles.ini", "gearbox", "").has_value());
+    bool okLoad = cfg.LoadIni(root + "\\subtitles.ini", "gearbox", "").has_value();
+    assert(okLoad);
     auto [allyCol, allyCat] = cfg.Classify("fgrunt/fg_hello");
     auto [enemyCol, enemyCat] = cfg.Classify("hgrunt/hg_alert");
     assert(allyCat == subs::RoleCat::NPC && enemyCat == subs::RoleCat::NPC);
@@ -103,7 +124,8 @@ void TestAllyEnemyColors(const std::string& root) {
 
 void TestStopFadeCooldownsAndEviction(const std::string& root) {
     core::CaptionState st;
-    assert(st.cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value());
+    bool okLoad = st.cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value();
+    assert(okLoad);
 
     // Creature death cooldown splits cleanly from attack/idle cooldown
     assert(st.SfxGroupKey("gonome/gonome_idle1") == "gonome");
@@ -156,6 +178,13 @@ void TestStopFadeCooldownsAndEviction(const std::string& root) {
 }
 
 void TestAuditRegressionCases(const std::string& root) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path baseTmp = fs::temp_directory_path(ec);
+    if (ec || baseTmp.empty()) baseTmp = fs::path(root);
+    TempDirGuard tmpGuard(baseTmp / "hlcc_core_tests_tmp");
+    const fs::path& tmpRoot = tmpGuard.dir;
+
     // 1. ParseFloat rejects NaN/Inf/trailing garbage; ParseInt rejects trailing garbage
     assert(subs::Config::ParseFloat("NaN", 0.5f) == 0.5f);
     assert(subs::Config::ParseFloat("inf", 0.5f) == 0.5f);
@@ -163,32 +192,34 @@ void TestAuditRegressionCases(const std::string& root) {
     assert(subs::Config::ParseInt("10px", 42) == 42);
 
     // 2. UTF-8 BOM on first INI section does not drop [Filtering]
-    const std::string bomIni = root + "\\_test_bom_subtitles.ini";
+    const std::string bomIni = (tmpRoot / "_test_bom_subtitles.ini").string();
     {
         std::ofstream out(bomIni, std::ios::binary);
         assert(out.good());
         out << "\xEF\xBB\xBF[Filtering]\nmax_distance = 1234\nmin_volume = NaN\n";
     }
     subs::Config cfgBom;
-    assert(cfgBom.LoadIni(bomIni, "valve", "").has_value());
+    bool okBom = cfgBom.LoadIni(bomIni, "valve", "").has_value();
+    assert(okBom);
     assert(cfgBom.max_distance > 1233.0f && cfgBom.max_distance < 1235.0f);
     assert(cfgBom.min_volume > 0.09f && cfgBom.min_volume < 0.11f);
-    std::remove(bomIni.c_str());
 
     // 3. Failed LoadIni preserves previously loaded Config
-    assert(!cfgBom.LoadIni(root + "\\_nonexistent_hlcc_test.ini", "valve", "").has_value());
+    bool okMissing = cfgBom.LoadIni((tmpRoot / "_nonexistent_hlcc_test.ini").string(), "valve", "").has_value();
+    assert(!okMissing);
     assert(cfgBom.max_distance > 1233.0f && cfgBom.max_distance < 1235.0f);
 
     // 4. Failed Database::ReloadAll preserves previously loaded subtitles and titles
     subs::Config cfg;
-    assert(cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value());
+    bool okCfg = cfg.LoadIni(root + "\\subtitles.ini", "valve", "").has_value();
+    assert(okCfg);
     cfg.ApplyLanguage("ru");
     subs::Database db;
     db.ReloadAll(root, "valve", cfg);
     const size_t prevSubs = db.subtitles.size();
     const size_t prevTitles = db.titles.size();
     assert(prevSubs > 0 && prevTitles > 0);
-    db.ReloadAll(root + "\\_nonexistent_dir", "valve", cfg);
+    db.ReloadAll((tmpRoot / "_nonexistent_dir").string(), "valve", cfg);
     assert(db.subtitles.size() == prevSubs);
     assert(db.titles.size() == prevTitles);
 
@@ -212,7 +243,7 @@ void TestAuditRegressionCases(const std::string& root) {
     assert(cyrClauses.size() == 1);
 
     // 8. LoadSubtitlesTsv rejects malformed DURATION_MS ("12abc") and defaults to 2000
-    const std::string badTsv = root + "\\_test_bad_dur.tsv";
+    const std::string badTsv = (tmpRoot / "_test_bad_dur.tsv").string();
     {
         std::ofstream out(badTsv, std::ios::binary);
         assert(out.good());
@@ -222,19 +253,17 @@ void TestAuditRegressionCases(const std::string& root) {
     auto tsvRes = dbBad.LoadSubtitlesTsv(badTsv);
     assert(tsvRes.has_value() && *tsvRes == 1);
     assert(dbBad.subtitles.at("test/bad_dur").duration_ms == 2000);
-    std::remove(badTsv.c_str());
 
     // 9. SfxGroupKey does not match "die" inside "soldier"
     assert(st.SfxGroupKey("hgrunt/soldier_idle1") == "hgrunt/soldier_idle");
 
     // 10. hlcc/<mod>/ takes priority over legacy <mod>/, with fallback to <mod>/ when hlcc/<mod>/ is absent
-    namespace fs = std::filesystem;
-    const fs::path tmpRoot = fs::path(root) / "_test_hlcc_layout";
-    std::error_code ec;
-    fs::remove_all(tmpRoot, ec);
-    fs::create_directories(tmpRoot / "hlcc" / "valve");
-    fs::create_directories(tmpRoot / "valve");
-    fs::create_directories(tmpRoot / "mymod");
+    fs::create_directories(tmpRoot / "hlcc" / "valve", ec);
+    assert(!ec);
+    fs::create_directories(tmpRoot / "valve", ec);
+    assert(!ec);
+    fs::create_directories(tmpRoot / "mymod", ec);
+    assert(!ec);
     {
         std::ofstream(tmpRoot / "valve" / "subtitles_en.tsv", std::ios::binary)
             << "shared/line\t2000\tLegacy Valve\n";
@@ -254,8 +283,10 @@ void TestAuditRegressionCases(const std::string& root) {
     assert(eMod != nullptr && eMod->text == "Legacy Mod");
 
     // 11. Third-party mod with liblist.gam fallback_dir + [Mod:mymod] + hlcc/<mod>/ 3-tier inheritance
-    fs::create_directories(tmpRoot / "hlcc" / "bshift");
-    fs::create_directories(tmpRoot / "hlcc" / "mymod");
+    fs::create_directories(tmpRoot / "hlcc" / "bshift", ec);
+    assert(!ec);
+    fs::create_directories(tmpRoot / "hlcc" / "mymod", ec);
+    assert(!ec);
     {
         std::ofstream(tmpRoot / "mymod" / "liblist.gam", std::ios::binary)
             << "game \"My Custom Mod\"\nfallback_dir \"bshift\"\n";
@@ -269,14 +300,87 @@ void TestAuditRegressionCases(const std::string& root) {
     subs::Config thirdCfg;
     std::string thirdFb = subs::Database::ReadLiblistFallbackDir((tmpRoot / "mymod").string());
     assert(thirdFb == "bshift");
-    assert(thirdCfg.LoadIni((tmpRoot / "hlcc" / "subtitles.ini").string(), "mymod", thirdFb).has_value());
+    bool okThird = thirdCfg.LoadIni((tmpRoot / "hlcc" / "subtitles.ini").string(), "mymod", thirdFb).has_value();
+    assert(okThird);
     assert(thirdCfg.hud_scale > 1.74f && thirdCfg.hud_scale < 1.76f);
     subs::Database thirdDb;
     thirdDb.ReloadAll(tmpRoot.string(), "mymod", thirdCfg);
-    assert(thirdDb.FindSubtitle("shared/line", normOut)->text == "HLCC Valve");
-    assert(thirdDb.FindSubtitle("bshift/line", normOut)->text == "BShift Line");
-    assert(thirdDb.FindSubtitle("mod/line", normOut)->text == "HLCC Mod Override");
-    fs::remove_all(tmpRoot, ec);
+    const auto* eThirdShared = thirdDb.FindSubtitle("shared/line", normOut);
+    const auto* eThirdBshift = thirdDb.FindSubtitle("bshift/line", normOut);
+    const auto* eThirdMod = thirdDb.FindSubtitle("mod/line", normOut);
+    assert(eThirdShared != nullptr && eThirdShared->text == "HLCC Valve");
+    assert(eThirdBshift != nullptr && eThirdBshift->text == "BShift Line");
+    assert(eThirdMod != nullptr && eThirdMod->text == "HLCC Mod Override");
+
+    // 12. UTF-8 non-ASCII path support for Config, Database, and LogMsg
+    const fs::path uniDir = tmpRoot / L"\u0442\u0435\u0441\u0442_\u043f\u0443\u0442\u044c";
+    fs::create_directories(uniDir / "hlcc" / "valve", ec);
+    assert(!ec);
+    {
+        std::ofstream(uniDir / "hlcc" / "subtitles.ini", std::ios::binary)
+            << "[Files]\nlanguage = en\n[Roles]\n= color_sfx, sfx\nscientist/ = color_scientist, npc\n";
+        std::ofstream(uniDir / "hlcc" / "valve" / "subtitles_en.tsv", std::ios::binary)
+            << "scientist/hi\t2000\t[Scientist] Hello Unicode\n";
+    }
+    std::string uniUtf8 = core::WideToUtf8(uniDir.wstring());
+    subs::Config uniCfg;
+    bool okUniIni = uniCfg.LoadIni(uniUtf8 + "\\hlcc\\subtitles.ini", "valve", "").has_value();
+    assert(okUniIni);
+    // Empty role prefix "= color_sfx, sfx" must be rejected and not hijack Classify
+    auto [clsCol, clsCat] = uniCfg.Classify("barney/hello");
+    (void)clsCol;
+    assert(clsCat == subs::RoleCat::NPC);
+    subs::Database uniDb;
+    uniDb.ReloadAll(uniUtf8, "valve", uniCfg);
+    const auto* eUni = uniDb.FindSubtitle("scientist/hi", normOut);
+    assert(eUni != nullptr && eUni->text == "[Scientist] Hello Unicode");
+
+    // 13. ReadLiblistFallbackDir ignores fallback_dir_extra
+    fs::create_directories(tmpRoot / "fbtest", ec);
+    assert(!ec);
+    {
+        std::ofstream(tmpRoot / "fbtest" / "liblist.gam", std::ios::binary)
+            << "fallback_dir_extra \"wrong\"\nfallback_dir \"right\"\n";
+    }
+    assert(subs::Database::ReadLiblistFallbackDir((tmpRoot / "fbtest").string()) == "right");
+
+    // 14. BuildCaptionPages: short duration with 5 pages still gives final page > 0 ms, and pages fit maxLines
+    auto shortPages = core::BuildCaptionPages(
+        L"[Barney] P1||P2||P3||P4||P5", 1000, 2400, 2, 200, measure10);
+    assert(shortPages.size() == 5);
+    for (const auto& p : shortPages) {
+        assert(p.end_ms > p.start_ms);
+    }
+    auto longPrefixPages = core::BuildCaptionPages(
+        L"[Scientist] one two three four five six seven eight nine ten eleven twelve",
+        1000, 9000, 2, 180, measure10);
+    assert(longPrefixPages.size() >= 2);
+    for (const auto& p : longPrefixPages) {
+        assert(core::WrapTextWith(p.text, 180, measure10).size() <= 2);
+    }
+
+    // 15. ReloadAllFromDisk(false) reloads DB on language change & invalidates caption pages on font change
+    core::CaptionState hotSt;
+    hotSt.exeDir = uniUtf8;
+    hotSt.activeGameDir = "valve";
+    hotSt.iniPath = uniUtf8 + "\\hlcc\\subtitles.ini";
+    {
+        std::ofstream(uniDir / "hlcc" / "valve" / "subtitles_ru.tsv", std::ios::binary)
+            << "scientist/hi\t2000\t[Scientist] Privet\n";
+    }
+    assert(hotSt.ReloadAllFromDisk(true));
+    core::ActiveCaption dummyCap;
+    dummyCap.pages.push_back({L"cached", 0, 1000});
+    dummyCap.cachedWrapW = 300;
+    hotSt.captions.push_back(dummyCap);
+    {
+        std::ofstream(uniDir / "hlcc" / "subtitles.ini", std::ios::binary)
+            << "[Files]\nlanguage = ru\n[Visual]\nfont_size = 28\n";
+    }
+    assert(hotSt.ReloadAllFromDisk(false));
+    assert(hotSt.captions[0].pages.empty());
+    const auto* eRu = hotSt.db.FindSubtitle("scientist/hi", normOut);
+    assert(eRu != nullptr && eRu->text == "[Scientist] Privet");
 }
 
 } // namespace

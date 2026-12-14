@@ -1,21 +1,25 @@
 #include <windows.h>
 
-static HMODULE g_sysVersion = nullptr;
-static INIT_ONCE g_sysVersionOnce = INIT_ONCE_STATIC_INIT;
+#include <atomic>
 
-static BOOL CALLBACK InitSysVersionCallback(PINIT_ONCE, PVOID, PVOID*) {
+static std::atomic<HMODULE> g_sysVersion{nullptr};
+
+// Lock-free lazy load avoids AB-BA deadlocks with the Windows OS Loader Lock.
+static HMODULE GetSysVersion() {
+    HMODULE m = g_sysVersion.load(std::memory_order_acquire);
+    if (m) return m;
     wchar_t sysDir[MAX_PATH]{};
     UINT len = GetSystemDirectoryW(sysDir, MAX_PATH);
-    if (len > 0 && len + 12 < MAX_PATH) {
-        lstrcatW(sysDir, L"\\version.dll");
-        g_sysVersion = LoadLibraryW(sysDir);
+    if (len == 0 || len + 12 >= MAX_PATH) return nullptr;
+    lstrcatW(sysDir, L"\\version.dll");
+    HMODULE loaded = LoadLibraryW(sysDir);
+    if (!loaded) return nullptr;
+    HMODULE expected = nullptr;
+    if (!g_sysVersion.compare_exchange_strong(expected, loaded, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        FreeLibrary(loaded);
+        return expected;
     }
-    return TRUE;
-}
-
-static HMODULE GetSysVersion() {
-    InitOnceExecuteOnce(&g_sysVersionOnce, InitSysVersionCallback, nullptr, nullptr);
-    return g_sysVersion;
+    return loaded;
 }
 
 static FARPROC GetSysProc(const char* name) {

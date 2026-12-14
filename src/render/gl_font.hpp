@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace glfont {
@@ -68,6 +69,10 @@ struct GlApi {
     static constexpr GLenum kUnpackSkipPixels = 0x0CF4;
     static constexpr GLenum kTexture0 = 0x84C0;
     static constexpr GLenum kCurrentProgram = 0x8B8D;
+    static constexpr GLenum kPixelUnpackBuffer = 0x88EC;
+    static constexpr GLenum kPixelUnpackBufferBinding = 0x88EF;
+    static constexpr GLbitfield kColorBufferBit = 0x00004000;
+    static constexpr GLbitfield kScissorBit = 0x00080000;
     static constexpr GLbitfield kTextureBit = 0x00040000;
     static constexpr GLbitfield kAllAttribBits = 0x000FFFFF;
     static constexpr GLbitfield kClientAllAttribBits = 0xFFFFFFFF;
@@ -90,7 +95,9 @@ struct GlApi {
     void(APIENTRY* glPopClientAttrib)() = nullptr;
     void(APIENTRY* glEnable)(GLenum) = nullptr;
     void(APIENTRY* glDisable)(GLenum) = nullptr;
+    void(APIENTRY* glViewport)(GLint, GLint, GLsizei, GLsizei) = nullptr;
     void(APIENTRY* glScissor)(GLint, GLint, GLsizei, GLsizei) = nullptr;
+    void(APIENTRY* glColorMask)(GLboolean, GLboolean, GLboolean, GLboolean) = nullptr;
     void(APIENTRY* glBlendFunc)(GLenum, GLenum) = nullptr;
     void(APIENTRY* glDepthMask)(GLboolean) = nullptr;
     void(APIENTRY* glMatrixMode)(GLenum) = nullptr;
@@ -107,21 +114,43 @@ struct GlApi {
     void(APIENTRY* glGetIntegerv)(GLenum, GLint*) = nullptr;
     void(APIENTRY* glActiveTextureARB)(GLenum) = nullptr;
     void(APIENTRY* glUseProgram)(GLuint) = nullptr;
+    void(APIENTRY* glBindBuffer)(GLenum, GLuint) = nullptr;
 
     bool loaded = false;
+    HMODULE glMod = nullptr;
+    HGLRC extCtx = nullptr;
 
     std::expected<void, std::string> Load();
     void ResolveExtensions();
 };
 
+// RAII guard to temporarily unbind GL_PIXEL_UNPACK_BUFFER around CPU-pointer texture uploads.
+struct ScopedUnbindPbo {
+    const GlApi& gl;
+    GlApi::GLint prevPbo = 0;
+    explicit ScopedUnbindPbo(const GlApi& api) : gl(api) {
+        if (gl.glGetIntegerv && gl.glBindBuffer) {
+            gl.glGetIntegerv(GlApi::kPixelUnpackBufferBinding, &prevPbo);
+            if (prevPbo != 0) gl.glBindBuffer(GlApi::kPixelUnpackBuffer, 0);
+        }
+    }
+    ~ScopedUnbindPbo() {
+        if (prevPbo != 0 && gl.glBindBuffer) {
+            gl.glBindBuffer(GlApi::kPixelUnpackBuffer, static_cast<GlApi::GLuint>(prevPbo));
+        }
+    }
+};
+
 // Self-contained GDI-rasterized OpenGL font atlas, independent of VGUI2.
 class FontAtlas {
 public:
-    static constexpr int kAtlasSize = 1024;
+    static constexpr int kDefaultAtlasSize = 1024;
+    static constexpr int kLargeAtlasSize = 2048;
     static constexpr int kGlyphPad = 6;
     static constexpr int kTopPad = 2;
 
-    ~FontAtlas();
+    ~FontAtlas() = default;
+    void Destroy(const GlApi& gl) noexcept;
 
     std::expected<void, std::string> EnsureReady(GlApi& gl, HGLRC ctx, const std::wstring& faceName, int tall,
                                                  bool italic = false, bool bold = true);
@@ -157,18 +186,18 @@ private:
     int scratchH_ = 0;
 
     HGLRC ctx_ = nullptr;
-    HGLRC(WINAPI* getCurrentContext_)() = nullptr;
-    void(APIENTRY* deleteTextures_)(GlApi::GLsizei, const GlApi::GLuint*) = nullptr;
     std::wstring face_;
     int tall_ = 0;
     bool italic_ = false;
     bool bold_ = true;
     int lineH_ = 16;
+    int atlasSize_ = kDefaultAtlasSize;
     unsigned int tex_ = 0;
     int penX_ = 1;
     int penY_ = 1;
     int rowH_ = 0;
     std::unordered_map<wchar_t, Glyph> glyphs_;
+    std::unordered_set<wchar_t> failedGlyphs_;
 };
 
 } // namespace glfont

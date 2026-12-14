@@ -28,12 +28,14 @@ struct GlFlashApi {
     static constexpr unsigned int kDepthStencil     = 0x84F9;
     static constexpr unsigned int kUnsignedInt248   = 0x84FA;
     static constexpr unsigned int kFramebuffer      = 0x8D40;
-    static constexpr unsigned int kReadFramebuffer  = 0x8CA8;
-    static constexpr unsigned int kDrawFramebuffer  = 0x8CA9;
-    static constexpr unsigned int kFramebufferBind  = 0x8CA6;
-    static constexpr unsigned int kColorAttachment0 = 0x8CE0;
-    static constexpr unsigned int kDepthAttachment  = 0x8D00;
-    static constexpr unsigned int kDepthStencilAtt  = 0x821A;
+    static constexpr unsigned int kReadFramebuffer    = 0x8CA8;
+    static constexpr unsigned int kDrawFramebuffer    = 0x8CA9;
+    static constexpr unsigned int kFramebufferBind    = 0x8CA6;
+    static constexpr unsigned int kReadFramebufferBind = 0x8CAA;
+    static constexpr unsigned int kColorAttachment0   = 0x8CE0;
+    static constexpr unsigned int kDepthAttachment    = 0x8D00;
+    static constexpr unsigned int kStencilAttachment  = 0x8D20;
+    static constexpr unsigned int kDepthStencilAtt    = 0x821A;
     static constexpr unsigned int kFboComplete      = 0x8CD5;
     static constexpr unsigned int kColorBufferBit   = 0x00004000;
     static constexpr unsigned int kDepthBufferBit   = 0x00000100;
@@ -74,15 +76,16 @@ struct GlFlashApi {
     unsigned int(APIENTRY* glCheckFramebufferStatus)(unsigned int) = nullptr;
     void(APIENTRY* glBlitFramebuffer)(int, int, int, int, int, int, int, int, unsigned int, unsigned int) = nullptr;
 
-    bool triedLoad = false;
+    HGLRC loadedCtx = nullptr;
+    bool hasCoreFbo = false;
     bool ok = false;
 
-    bool EnsureLoaded(const glfont::GlApi& gl);
+    bool EnsureLoaded(const glfont::GlApi& gl, HGLRC ctx);
 };
 
 class GlFlashlight {
 public:
-    ~GlFlashlight();
+    ~GlFlashlight() = default;
     void Destroy(const glfont::GlApi& gl) noexcept;
     bool IsReady() const noexcept { return api_.ok && prog_ != 0 && !shaderFailed_; }
     bool HasFailed() const noexcept { return shaderFailed_; }
@@ -90,7 +93,7 @@ public:
 
     void UpdateSway(float pitchDeg, float yawDeg, float dtSec);
     void ResetSway() noexcept;
-    void Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, float intensityScale);
+    void Render(glfont::GlApi& gl, HGLRC ctx, int w, int h, float intensityScale);
 
 private:
     void AttachResolveFbo(const glfont::GlApi& gl, int w, int h);
@@ -99,8 +102,6 @@ private:
 
     GlFlashApi api_{};
     HGLRC ctx_ = nullptr;
-    HGLRC(WINAPI* getCurrentContext_)() = nullptr;
-    void(APIENTRY* deleteTextures_)(glfont::GlApi::GLsizei, const glfont::GlApi::GLuint*) = nullptr;
     GlFlashApi::GLhandle prog_ = 0;
     unsigned int colorTex_ = 0;
     unsigned int depthTex_ = 0;

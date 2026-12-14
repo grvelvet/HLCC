@@ -7,10 +7,10 @@
 
 namespace gl_flash {
 
-bool GlFlashApi::EnsureLoaded(const glfont::GlApi& gl) {
-    if (triedLoad) return ok;
-    if (!gl.wglGetProcAddress || !gl.wglGetCurrentContext || !gl.wglGetCurrentContext()) return false;
-    triedLoad = true;
+bool GlFlashApi::EnsureLoaded(const glfont::GlApi& gl, HGLRC ctx) {
+    if (!ctx || !gl.wglGetProcAddress || !gl.wglGetCurrentContext || gl.wglGetCurrentContext() != ctx) return false;
+    if (loadedCtx == ctx) return ok;
+    loadedCtx = ctx;
     HMODULE hm = GetModuleHandleA("opengl32.dll");
     auto gp = [&](const char* name) -> void* {
         void* p = reinterpret_cast<void*>(gl.wglGetProcAddress(name));
@@ -42,6 +42,8 @@ bool GlFlashApi::EnsureLoaded(const glfont::GlApi& gl) {
     glReadPixels         = reinterpret_cast<decltype(glReadPixels)>(gp("glReadPixels"));
     glReadBuffer         = reinterpret_cast<decltype(glReadBuffer)>(gp("glReadBuffer"));
     glGetError           = reinterpret_cast<decltype(glGetError)>(gp("glGetError"));
+    void* coreFbTex = gp("glFramebufferTexture2D");
+    hasCoreFbo = (coreFbTex != nullptr);
     auto gpExt = [&](const char* a, const char* b) -> void* {
         void* p = gp(a);
         return p ? p : gp(b);
@@ -49,14 +51,14 @@ bool GlFlashApi::EnsureLoaded(const glfont::GlApi& gl) {
     glGenFramebuffers        = reinterpret_cast<decltype(glGenFramebuffers)>(gpExt("glGenFramebuffers", "glGenFramebuffersEXT"));
     glDeleteFramebuffers     = reinterpret_cast<decltype(glDeleteFramebuffers)>(gpExt("glDeleteFramebuffers", "glDeleteFramebuffersEXT"));
     glBindFramebuffer        = reinterpret_cast<decltype(glBindFramebuffer)>(gpExt("glBindFramebuffer", "glBindFramebufferEXT"));
-    glFramebufferTexture2D   = reinterpret_cast<decltype(glFramebufferTexture2D)>(gpExt("glFramebufferTexture2D", "glFramebufferTexture2DEXT"));
+    glFramebufferTexture2D   = reinterpret_cast<decltype(glFramebufferTexture2D)>(coreFbTex ? coreFbTex : gp("glFramebufferTexture2DEXT"));
     glCheckFramebufferStatus = reinterpret_cast<decltype(glCheckFramebufferStatus)>(gpExt("glCheckFramebufferStatus", "glCheckFramebufferStatusEXT"));
     glBlitFramebuffer        = reinterpret_cast<decltype(glBlitFramebuffer)>(gpExt("glBlitFramebuffer", "glBlitFramebufferEXT"));
 
     ok = (glCreateShader && glShaderSource && glCompileShader && glGetShaderiv &&
-          glCreateProgram && glAttachShader && glLinkProgram && glGetProgramiv &&
-          glUseProgram && glGetUniformLocation && glUniform1i && glUniform1f &&
-          glUniform2f && glCopyTexSubImage2D && glActiveTexture);
+          glDeleteShader && glCreateProgram && glAttachShader && glLinkProgram &&
+          glGetProgramiv && glDeleteProgram && glUseProgram && glGetUniformLocation &&
+          glUniform1i && glUniform1f && glUniform2f && glCopyTexSubImage2D && glActiveTexture);
     if (!ok) {
         core::LogMsg("[gl-flash] Missing GL procs: cs=%d cp=%d copy=%d act=%d",
                      static_cast<int>(glCreateShader != nullptr),
@@ -65,15 +67,6 @@ bool GlFlashApi::EnsureLoaded(const glfont::GlApi& gl) {
                      static_cast<int>(glActiveTexture != nullptr));
     }
     return ok;
-}
-
-GlFlashlight::~GlFlashlight() {
-    if (getCurrentContext_ && getCurrentContext_() == ctx_) {
-        if (prog_ && api_.glDeleteProgram) { api_.glDeleteProgram(prog_); prog_ = 0; }
-        if (resolveFbo_ && api_.glDeleteFramebuffers) { api_.glDeleteFramebuffers(1, &resolveFbo_); resolveFbo_ = 0; }
-        if (colorTex_ && deleteTextures_) { deleteTextures_(1, &colorTex_); colorTex_ = 0; }
-        if (depthTex_ && deleteTextures_) { deleteTextures_(1, &depthTex_); depthTex_ = 0; }
-    }
 }
 
 void GlFlashlight::Destroy(const glfont::GlApi& gl) noexcept {
@@ -119,9 +112,10 @@ void GlFlashlight::ResetSway() noexcept {
     swayY_ = 0.0f;
 }
 
-void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, float intensityScale) {
+void GlFlashlight::Render(glfont::GlApi& gl, HGLRC ctx, int w, int h, float intensityScale) {
     if (w <= 0 || h <= 0 || !ctx) return;
-    if (!api_.EnsureLoaded(gl)) return;
+    gl.ResolveExtensions();
+    if (!api_.EnsureLoaded(gl, ctx)) return;
 
     int prevProg = 0;
     if (api_.glGetIntegerv) {
@@ -137,6 +131,7 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
         return;
     }
 
+    if (gl.glViewport) gl.glViewport(0, 0, w, h);
     gl.glDisable(glfont::GlApi::kDepthTest);
     gl.glDisable(glfont::GlApi::kCullFace);
     gl.glDisable(glfont::GlApi::kScissorTest);
@@ -145,42 +140,65 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
     gl.glDisable(glfont::GlApi::kFog);
     gl.glDepthMask(0);
 
-    int curFb = 0;
+    int curDrawFb = 0, curReadFb = 0;
     if (api_.glGetIntegerv) {
-        api_.glGetIntegerv(GlFlashApi::kFramebufferBind, &curFb);
+        api_.glGetIntegerv(GlFlashApi::kFramebufferBind, &curDrawFb);
+        api_.glGetIntegerv(GlFlashApi::kReadFramebufferBind, &curReadFb);
     }
+    auto restoreFbs = [&]() {
+        if (!api_.glBindFramebuffer) return;
+        if (curDrawFb == curReadFb) {
+            api_.glBindFramebuffer(GlFlashApi::kFramebuffer, static_cast<unsigned int>(curDrawFb));
+        } else {
+            api_.glBindFramebuffer(GlFlashApi::kDrawFramebuffer, static_cast<unsigned int>(curDrawFb));
+            api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, static_cast<unsigned int>(curReadFb));
+        }
+    };
+
     bool usedBlit = false;
-    if (curFb != 0 && resolveFbo_ != 0 && api_.glBlitFramebuffer && api_.glBindFramebuffer) {
+    bool captureOk = false;
+    if (curDrawFb != 0 && resolveFbo_ != 0 && api_.glBlitFramebuffer && api_.glBindFramebuffer) {
         usedBlit = true;
         if (api_.glGetError) {
             for (int i = 0; i < 16 && api_.glGetError() != 0; ++i) {}
         }
-        api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, static_cast<unsigned int>(curFb));
+        api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, static_cast<unsigned int>(curDrawFb));
         api_.glBindFramebuffer(GlFlashApi::kDrawFramebuffer, resolveFbo_);
         api_.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
                                GlFlashApi::kColorBufferBit | GlFlashApi::kDepthBufferBit,
                                GlFlashApi::kNearest);
         unsigned int blitErr = api_.glGetError ? api_.glGetError() : 0;
         if (blitErr != 0 && !useDepthStencil_) {
-            api_.glBindFramebuffer(GlFlashApi::kFramebuffer, static_cast<unsigned int>(curFb));
+            restoreFbs();
             useDepthStencil_ = true;
             AttachResolveFbo(gl, w, h);
-            api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, static_cast<unsigned int>(curFb));
-            api_.glBindFramebuffer(GlFlashApi::kDrawFramebuffer, resolveFbo_);
-            api_.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
-                                   GlFlashApi::kColorBufferBit | GlFlashApi::kDepthBufferBit,
-                                   GlFlashApi::kNearest);
-            blitErr = api_.glGetError ? api_.glGetError() : 0;
+            if (resolveFbo_ != 0) {
+                api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, static_cast<unsigned int>(curDrawFb));
+                api_.glBindFramebuffer(GlFlashApi::kDrawFramebuffer, resolveFbo_);
+                api_.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
+                                       GlFlashApi::kColorBufferBit | GlFlashApi::kDepthBufferBit,
+                                       GlFlashApi::kNearest);
+                blitErr = api_.glGetError ? api_.glGetError() : 0;
+            }
         }
+        captureOk = (resolveFbo_ != 0 && blitErr == 0);
         if (!loggedDepthOnce_ && api_.glReadPixels) {
             loggedDepthOnce_ = true;
-            api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, resolveFbo_);
             float cd = -1.0f;
-            api_.glReadPixels(w / 2, h / 2, 1, 1, GlFlashApi::kDepthComponent, 0x1406 /* GL_FLOAT */, &cd);
-            core::LogMsg("[gl-flash] render diag (blit ds=%d): w=%d h=%d fb=%d prevProg=%d centerDepth=%.6f err=0x%X",
-                         static_cast<int>(useDepthStencil_), w, h, curFb, prevProg, cd, blitErr);
+            if (captureOk) {
+                api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, resolveFbo_);
+                api_.glReadPixels(w / 2, h / 2, 1, 1, GlFlashApi::kDepthComponent, 0x1406 /* GL_FLOAT */, &cd);
+            }
+            core::LogMsg("[gl-flash] render diag (blit ds=%d): w=%d h=%d fb=%d prevProg=%d centerDepth=%.6f err=0x%X ok=%d",
+                         static_cast<int>(useDepthStencil_), w, h, curDrawFb, prevProg, cd, blitErr, static_cast<int>(captureOk));
         }
-        api_.glBindFramebuffer(GlFlashApi::kFramebuffer, static_cast<unsigned int>(curFb));
+        restoreFbs();
+
+        if (!captureOk) {
+            gl.glPopClientAttrib();
+            gl.glPopAttrib();
+            return;
+        }
 
         api_.glActiveTexture(glfont::GlApi::kTexture0);
         gl.glEnable(glfont::GlApi::kTexture2D);
@@ -193,30 +211,34 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
     if (!usedBlit) {
         int samples = 0;
         if (api_.glGetIntegerv) api_.glGetIntegerv(GlFlashApi::kSamples, &samples);
-        if (curFb == 0 && api_.glReadBuffer) api_.glReadBuffer(GlFlashApi::kBack);
+        if (samples > 0) {
+            if (!loggedDepthOnce_) {
+                loggedDepthOnce_ = true;
+                core::LogMsg("[gl-flash] MSAA default framebuffer (samples=%d) cannot use glCopyTexSubImage2D; skipping",
+                             samples);
+            }
+            gl.glPopClientAttrib();
+            gl.glPopAttrib();
+            return;
+        }
+        if (curDrawFb == 0 && api_.glReadBuffer) api_.glReadBuffer(GlFlashApi::kBack);
 
         api_.glActiveTexture(glfont::GlApi::kTexture0);
         gl.glEnable(glfont::GlApi::kTexture2D);
         gl.glBindTexture(glfont::GlApi::kTexture2D, colorTex_);
-        if (samples == 0) {
-            api_.glCopyTexSubImage2D(glfont::GlApi::kTexture2D, 0, 0, 0, 0, 0, w, h);
-        }
+        api_.glCopyTexSubImage2D(glfont::GlApi::kTexture2D, 0, 0, 0, 0, 0, w, h);
 
         api_.glActiveTexture(glfont::GlApi::kTexture0 + 1);
         gl.glEnable(glfont::GlApi::kTexture2D);
         gl.glBindTexture(glfont::GlApi::kTexture2D, depthTex_);
-        if (samples == 0) {
-            api_.glCopyTexSubImage2D(glfont::GlApi::kTexture2D, 0, 0, 0, 0, 0, w, h);
-        }
+        api_.glCopyTexSubImage2D(glfont::GlApi::kTexture2D, 0, 0, 0, 0, 0, w, h);
 
         if (!loggedDepthOnce_ && api_.glReadPixels && api_.glGetError) {
             loggedDepthOnce_ = true;
             float cd = -1.0f;
-            if (samples == 0) {
-                api_.glReadPixels(w / 2, h / 2, 1, 1, GlFlashApi::kDepthComponent, 0x1406 /* GL_FLOAT */, &cd);
-            }
+            api_.glReadPixels(w / 2, h / 2, 1, 1, GlFlashApi::kDepthComponent, 0x1406 /* GL_FLOAT */, &cd);
             core::LogMsg("[gl-flash] render diag: w=%d h=%d fb=%d samples=%d prevProg=%d centerDepth=%.6f err=0x%X",
-                         w, h, curFb, samples, prevProg, cd, api_.glGetError());
+                         w, h, curDrawFb, samples, prevProg, cd, api_.glGetError());
         }
     }
 
@@ -225,6 +247,9 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
     gl.glLoadIdentity();
     gl.glOrtho(0.0, static_cast<double>(w), 0.0, static_cast<double>(h), -1.0, 1.0);
     gl.glMatrixMode(glfont::GlApi::kModelview);
+    gl.glPushMatrix();
+    gl.glLoadIdentity();
+    gl.glMatrixMode(glfont::GlApi::kTexture);
     gl.glPushMatrix();
     gl.glLoadIdentity();
 
@@ -255,6 +280,8 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
     api_.glActiveTexture(glfont::GlApi::kTexture0);
     gl.glBindTexture(glfont::GlApi::kTexture2D, 0);
 
+    gl.glMatrixMode(glfont::GlApi::kTexture);
+    gl.glPopMatrix();
     gl.glMatrixMode(glfont::GlApi::kModelview);
     gl.glPopMatrix();
     gl.glMatrixMode(glfont::GlApi::kProjection);
@@ -265,44 +292,64 @@ void GlFlashlight::Render(const glfont::GlApi& gl, HGLRC ctx, int w, int h, floa
 }
 
 void GlFlashlight::AttachResolveFbo(const glfont::GlApi& gl, int w, int h) {
-    gl.glBindTexture(glfont::GlApi::kTexture2D, depthTex_);
-    gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMinFilter, GlFlashApi::kNearest);
-    gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMagFilter, GlFlashApi::kNearest);
-    gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapS, GlFlashApi::kClampToEdge);
-    gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapT, GlFlashApi::kClampToEdge);
-    if (useDepthStencil_) {
-        gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, GlFlashApi::kDepth24Stencil8, w, h, 0,
-                        GlFlashApi::kDepthStencil, GlFlashApi::kUnsignedInt248, nullptr);
-    } else {
-        gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, GlFlashApi::kDepthComponent24, w, h, 0,
-                        GlFlashApi::kDepthComponent, GlFlashApi::kUnsignedInt, nullptr);
+    {
+        glfont::ScopedUnbindPbo unbindPbo(gl);
+        gl.glBindTexture(glfont::GlApi::kTexture2D, depthTex_);
+        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMinFilter, GlFlashApi::kNearest);
+        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMagFilter, GlFlashApi::kNearest);
+        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapS, GlFlashApi::kClampToEdge);
+        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapT, GlFlashApi::kClampToEdge);
+        if (useDepthStencil_) {
+            gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, GlFlashApi::kDepth24Stencil8, w, h, 0,
+                            GlFlashApi::kDepthStencil, GlFlashApi::kUnsignedInt248, nullptr);
+        } else {
+            gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, GlFlashApi::kDepthComponent24, w, h, 0,
+                            GlFlashApi::kDepthComponent, GlFlashApi::kUnsignedInt, nullptr);
+        }
+        gl.glBindTexture(glfont::GlApi::kTexture2D, 0);
     }
-    gl.glBindTexture(glfont::GlApi::kTexture2D, 0);
 
     if (api_.glGenFramebuffers && api_.glBindFramebuffer && api_.glFramebufferTexture2D) {
-        int prev = 0;
-        if (api_.glGetIntegerv) api_.glGetIntegerv(GlFlashApi::kFramebufferBind, &prev);
+        int prevDraw = 0, prevRead = 0;
+        if (api_.glGetIntegerv) {
+            api_.glGetIntegerv(GlFlashApi::kFramebufferBind, &prevDraw);
+            api_.glGetIntegerv(GlFlashApi::kReadFramebufferBind, &prevRead);
+        }
         if (!resolveFbo_) api_.glGenFramebuffers(1, &resolveFbo_);
         api_.glBindFramebuffer(GlFlashApi::kFramebuffer, resolveFbo_);
         api_.glFramebufferTexture2D(GlFlashApi::kFramebuffer, GlFlashApi::kColorAttachment0,
                                     glfont::GlApi::kTexture2D, colorTex_, 0);
-        api_.glFramebufferTexture2D(GlFlashApi::kFramebuffer,
-                                    useDepthStencil_ ? GlFlashApi::kDepthStencilAtt : GlFlashApi::kDepthAttachment,
-                                    glfont::GlApi::kTexture2D, depthTex_, 0);
+        if (useDepthStencil_) {
+            if (api_.hasCoreFbo) {
+                api_.glFramebufferTexture2D(GlFlashApi::kFramebuffer, GlFlashApi::kDepthStencilAtt,
+                                            glfont::GlApi::kTexture2D, depthTex_, 0);
+            } else {
+                api_.glFramebufferTexture2D(GlFlashApi::kFramebuffer, GlFlashApi::kDepthAttachment,
+                                            glfont::GlApi::kTexture2D, depthTex_, 0);
+                api_.glFramebufferTexture2D(GlFlashApi::kFramebuffer, GlFlashApi::kStencilAttachment,
+                                            glfont::GlApi::kTexture2D, depthTex_, 0);
+            }
+        } else {
+            api_.glFramebufferTexture2D(GlFlashApi::kFramebuffer, GlFlashApi::kDepthAttachment,
+                                        glfont::GlApi::kTexture2D, depthTex_, 0);
+        }
         if (api_.glCheckFramebufferStatus &&
             api_.glCheckFramebufferStatus(GlFlashApi::kFramebuffer) != GlFlashApi::kFboComplete) {
             if (api_.glDeleteFramebuffers) api_.glDeleteFramebuffers(1, &resolveFbo_);
             resolveFbo_ = 0;
         }
-        api_.glBindFramebuffer(GlFlashApi::kFramebuffer, static_cast<unsigned int>(prev));
+        if (prevDraw == prevRead) {
+            api_.glBindFramebuffer(GlFlashApi::kFramebuffer, static_cast<unsigned int>(prevDraw));
+        } else {
+            api_.glBindFramebuffer(GlFlashApi::kDrawFramebuffer, static_cast<unsigned int>(prevDraw));
+            api_.glBindFramebuffer(GlFlashApi::kReadFramebuffer, static_cast<unsigned int>(prevRead));
+        }
     }
 }
 
 bool GlFlashlight::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, int h) {
     if (ctx != ctx_) {
         ctx_ = ctx;
-        getCurrentContext_ = gl.wglGetCurrentContext;
-        deleteTextures_ = gl.glDeleteTextures;
         prog_ = 0;
         colorTex_ = 0;
         depthTex_ = 0;
@@ -332,14 +379,17 @@ bool GlFlashlight::EnsureResources(const glfont::GlApi& gl, HGLRC ctx, int w, in
         gl.glGenTextures(1, &colorTex_);
         gl.glGenTextures(1, &depthTex_);
 
-        gl.glBindTexture(glfont::GlApi::kTexture2D, colorTex_);
-        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMinFilter, GlFlashApi::kNearest);
-        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMagFilter, GlFlashApi::kNearest);
-        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapS, GlFlashApi::kClampToEdge);
-        gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapT, GlFlashApi::kClampToEdge);
-        gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, glfont::GlApi::kRgba, w, h, 0,
-                        glfont::GlApi::kRgba, glfont::GlApi::kUnsignedByte, nullptr);
-        gl.glBindTexture(glfont::GlApi::kTexture2D, 0);
+        {
+            glfont::ScopedUnbindPbo unbindPbo(gl);
+            gl.glBindTexture(glfont::GlApi::kTexture2D, colorTex_);
+            gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMinFilter, GlFlashApi::kNearest);
+            gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexMagFilter, GlFlashApi::kNearest);
+            gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapS, GlFlashApi::kClampToEdge);
+            gl.glTexParameteri(glfont::GlApi::kTexture2D, glfont::GlApi::kTexWrapT, GlFlashApi::kClampToEdge);
+            gl.glTexImage2D(glfont::GlApi::kTexture2D, 0, glfont::GlApi::kRgba, w, h, 0,
+                            glfont::GlApi::kRgba, glfont::GlApi::kUnsignedByte, nullptr);
+            gl.glBindTexture(glfont::GlApi::kTexture2D, 0);
+        }
 
         AttachResolveFbo(gl, w, h);
         texW_ = w;

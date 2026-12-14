@@ -30,7 +30,7 @@ const char* WeaponIdToHevSentence(int id) {
 
 void HevRestore::ResetLocked() noexcept {
     prevBattery.store(-1, std::memory_order_relaxed);
-    prevHealth = -1;
+    prevHealth.store(-1, std::memory_order_relaxed);
     lastNativeHevMs = 0;
     lastNativeHevEndMs = 0;
     pendingPowerAtMs = 0;
@@ -70,9 +70,9 @@ bool HevRestore::TryTrigger(core::CaptionState& state, cl_enginefunc_t* eng, Hev
     bool ok = state.cfg.restore_unused_hev && state.cfg.enable_hev &&
               voiceEnabled.load(std::memory_order_relaxed) &&
               nowMs >= 2000 &&
-              (lastNativeHevMs == 0 || nowMs - lastNativeHevMs >= nativeGapMs) &&
+              (lastNativeHevMs == 0 || (nowMs >= lastNativeHevMs && nowMs - lastNativeHevMs >= nativeGapMs)) &&
               (lastNativeHevEndMs == 0 || nowMs >= lastNativeHevEndMs + nativeGapMs) &&
-              (cueCooldown[cue] == 0 || nowMs - cueCooldown[cue] >= cueCooldownMs);
+              (cueCooldown[cue] == 0 || (nowMs >= cueCooldown[cue] && nowMs - cueCooldown[cue] >= cueCooldownMs));
     if (ok) {
         cueCooldown[cue] = nowMs;
         lastNativeHevMs = nowMs;
@@ -109,8 +109,7 @@ void HevRestore::OnBatteryValue(core::CaptionState& state, cl_enginefunc_t* eng,
 }
 
 void HevRestore::OnHealthValue(core::CaptionState& state, cl_enginefunc_t* eng, int health) {
-    int prev = prevHealth;
-    prevHealth = health;
+    int prev = prevHealth.exchange(health, std::memory_order_relaxed);
     if (prev < 0) return;
     if (prev > 15 && health > 0 && health <= 15) {
         TryTrigger(state, eng, kHevSeekMedic, "!HEV_DMG7");

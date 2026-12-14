@@ -1,4 +1,5 @@
 @echo off
+pushd "%~dp0"
 clang++ --target=i686-w64-mingw32 -std=c++23 -fno-exceptions -O2 -Wall -Wextra -Werror -shared ^
   -I. ^
   -static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lpthread -Wl,-Bdynamic ^
@@ -21,5 +22,7 @@ clang++ --target=i686-w64-mingw32 -std=c++23 -fno-exceptions -O2 -Wall -Wextra -
   proxy\version.def ^
   -lgdi32 -ladvapi32 ^
   -o ..\version.dll
-if %errorlevel% neq 0 exit /b %errorlevel%
-echo Built ..\version.dll successfully.
+set "RC=%errorlevel%"
+popd
+if %RC% neq 0 exit /b %RC%
+echo Built version.dll successfully.

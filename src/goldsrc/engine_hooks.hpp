@@ -11,6 +11,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <unordered_set>
 
 #include "core/caption_state.hpp"
@@ -24,6 +25,9 @@
 namespace goldsrc {
 
 using FnLoadLibraryA   = HMODULE(WINAPI*)(LPCSTR);
+using FnLoadLibraryW   = HMODULE(WINAPI*)(LPCWSTR);
+using FnLoadLibraryExA = HMODULE(WINAPI*)(LPCSTR, HANDLE, DWORD);
+using FnLoadLibraryExW = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
 using FnStartSound     = void(__cdecl*)(int entnum, int entchannel, sfx_t* sfx, float* origin, float fvol, float attenuation, int flags, int pitch);
 using FnInitialize     = int(__cdecl*)(cl_enginefunc_t* pEnginefuncs, int iVersion);
 using FnHudRedraw      = int(__cdecl*)(float time, int intermission);
@@ -45,6 +49,11 @@ using FnDrawChar       = int(__cdecl*)(int, int, int, int, int, int);
 using FnTriBegin       = void(__cdecl*)(int);
 using FnTriEnd         = void(__cdecl*)(void);
 
+template <typename Fn>
+inline Fn LoadFn(const std::atomic<void*>& slot) noexcept {
+    return reinterpret_cast<Fn>(slot.load(std::memory_order_acquire));
+}
+
 struct EngineContext {
     core::CaptionState captions;
     render::OverlayRenderer overlay;
@@ -53,18 +62,22 @@ struct EngineContext {
     HevRestore hev;
     glfont::GlApi gl;
 
-    cl_enginefunc_t* engfuncs = nullptr;
-    int screenW = 0;
-    int screenH = 0;
+    std::atomic<cl_enginefunc_t*> engfuncs{nullptr};
+    cl_enginefunc_t* clientEngfuncs = nullptr; // protected by g_hookLock
+    HMODULE hookedClientMod = nullptr;         // protected by g_hookLock
+    std::atomic<int> screenW{0};
+    std::atomic<int> screenH{0};
+
+    SRWLOCK viewLock = SRWLOCK_INIT;
     float viewOrg[3] = {0.0f, 0.0f, 0.0f};
     float viewAngles[3] = {0.0f, 0.0f, 0.0f};
-    bool hasViewOrg = false;
+    std::atomic<bool> hasViewOrg{false};
     bool resetRequested = false;
 
-    bool hwHooked = false;
-    bool clientHooked = false;
-    bool glHooked = false;
-    bool hudFboCapturedThisFrame = false;
+    std::atomic<bool> hwHooked{false};
+    std::atomic<bool> clientHooked{false};
+    std::atomic<bool> glHooked{false};
+    std::atomic<bool> hudFboCapturedThisFrame{false};
 
     int prevHealthMaxX = 0;
     int curHealthMaxX = 0;
@@ -77,42 +90,49 @@ struct EngineContext {
     ULONGLONG swayLastRealMs = 0;
     dlight_t dummyFlashDlight{};
 
+    SRWLOCK sprLock = SRWLOCK_INIT;
     std::unordered_set<int> hudSprHandles;
-    bool curSprIsHud = false;
+    std::atomic<bool> curSprIsHud{false};
 
-    FnLoadLibraryA   origLoadLibraryA = nullptr;
-    FnStartSound     origDynSound = nullptr;
-    FnStartSound     origStatSound = nullptr;
-    FnInitialize     origInitialize = nullptr;
-    FnHudRedraw      origHudRedraw = nullptr;
-    FnHudVidInit     origHudVidInit = nullptr;
-    FnGetScreenInfo  origGetScreenInfo = nullptr;
-    FnCalcRefdef     origCalcRefdef = nullptr;
-    FnHudReset       origHudReset = nullptr;
-    FnTextMsgGet     origTextMsgGet = nullptr;
-    FnWglSwapBuffers origWglSwapBuffers = nullptr;
-    FnLoadgame       origLoadgame = nullptr;
-    FnHookUserMsg    origHookUserMsg = nullptr;
-    FnUserMsg        origMsgBattery = nullptr;
-    FnUserMsg        origMsgHealth = nullptr;
-    FnUserMsg        origMsgDamage = nullptr;
-    FnUserMsg        origMsgWeapPickup = nullptr;
-    FnUserMsg        origMsgFlashlight = nullptr;
-    FnAllocDlight    origAllocDlight = nullptr;
-    FnSprLoad        origSprLoad = nullptr;
-    FnSprSet         origSprSet = nullptr;
-    FnSprDraw        origSprDraw = nullptr;
-    FnSprDraw        origSprDrawHoles = nullptr;
-    FnSprDraw        origSprDrawAdditive = nullptr;
-    FnFillRgba       origFillRgba = nullptr;
-    FnDrawChar       origDrawChar = nullptr;
-    FnTriBegin       origTriBegin = nullptr;
-    FnTriEnd         origTriEnd = nullptr;
+    std::atomic<void*> origLoadLibraryA{nullptr};
+    std::atomic<void*> origLoadLibraryW{nullptr};
+    std::atomic<void*> origLoadLibraryExA{nullptr};
+    std::atomic<void*> origLoadLibraryExW{nullptr};
+    std::atomic<void*> origDynSound{nullptr};
+    std::atomic<void*> origStatSound{nullptr};
+    std::atomic<void*> origInitialize{nullptr};
+    std::atomic<void*> origHudRedraw{nullptr};
+    std::atomic<void*> origHudVidInit{nullptr};
+    std::atomic<void*> origGetScreenInfo{nullptr};
+    std::atomic<void*> origCalcRefdef{nullptr};
+    std::atomic<void*> origHudReset{nullptr};
+    std::atomic<void*> origTextMsgGet{nullptr};
+    std::atomic<void*> origWglSwapBuffers{nullptr};
+    std::atomic<void*> origLoadgame{nullptr};
+    std::atomic<void*> origHookUserMsg{nullptr};
+    std::atomic<void*> origMsgBattery{nullptr};
+    std::atomic<void*> origMsgHealth{nullptr};
+    std::atomic<void*> origMsgDamage{nullptr};
+    std::atomic<void*> origMsgWeapPickup{nullptr};
+    std::atomic<void*> origMsgFlashlight{nullptr};
+    std::atomic<void*> origAllocDlight{nullptr};
+    std::atomic<void*> origSprLoad{nullptr};
+    std::atomic<void*> origSprSet{nullptr};
+    std::atomic<void*> origSprDraw{nullptr};
+    std::atomic<void*> origSprDrawHoles{nullptr};
+    std::atomic<void*> origSprDrawAdditive{nullptr};
+    std::atomic<void*> origFillRgba{nullptr};
+    std::atomic<void*> origDrawChar{nullptr};
+    std::atomic<void*> origTriBegin{nullptr};
+    std::atomic<void*> origTriEnd{nullptr};
 
     bool IsFlashlightActiveLocked() const noexcept {
-        if (flashlightMsgOn) return true;
+        if (origMsgFlashlight.load(std::memory_order_acquire) != nullptr) {
+            return flashlightMsgOn;
+        }
         ULONGLONG now = GetTickCount64();
-        return (dlightFlashStreak >= 2 && dlightFlashMs != 0 && (now - dlightFlashMs) < 160);
+        return (dlightFlashStreak >= 6 && dlightFlashMs != 0 &&
+                now >= dlightFlashMs && (now - dlightFlashMs) < 160);
     }
 
     void ClearAllBuffersLocked() {
@@ -123,9 +143,11 @@ struct EngineContext {
     }
 };
 
-extern EngineContext g_ctx;
+extern EngineContext& g_ctx;
 
-void TryHookClient(HMODULE cl);
+void TryHookClient(HMODULE cl, bool inDllMain = false);
 void InitMod();
+void ShutdownMod(bool processTerminating);
+bool IsShuttingDown() noexcept;
 
 } // namespace goldsrc

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -102,6 +103,9 @@ struct CaptionState {
     std::string iniPath;
     FILETIME iniMtime{};
     DWORD lastIniCheckTick = 0;
+    std::optional<std::string> consoleStyleOverride;
+    std::optional<std::string> consoleModeOverride;
+    std::optional<bool> consoleDebugOverride;
 
     std::deque<ActiveCaption> captions;
     std::vector<ActiveTitle> activeTitles;
@@ -114,6 +118,7 @@ struct CaptionState {
     // Game-time clock (ms): advances only while client time advances,
     // so captions freeze while the game is paused / in the menu.
     ULONGLONG gameMs = 1;
+    float clockFracMs = 0.0f;
     float clockPrevTime = -1.0f;
     float lastClientTime = 0.0f;
     ULONGLONG lastHudRedrawRealMs = 0;

@@ -40,8 +40,28 @@ HALLUCINATIONS = {
 }
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        newline="\n",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as tf:
+        tmp_path = Path(tf.name)
+        tf.write(text)
+    try:
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def normalize_key(raw: str) -> str:
-    s = raw.strip()
+    s = raw
     while s and s[0] in "!*#@/\\":
         s = s[1:]
     s = s.replace("\\", "/").lower()
@@ -88,8 +108,9 @@ def decode_audio_bytes(raw: bytes, ext: str) -> tuple[bytes, int, int, int] | No
                 pcm = w.readframes(w.getnframes())
                 if bps in (8, 16):
                     return pcm, sr, ch, bps
-        except wave.Error:
+        except (wave.Error, EOFError, struct.error):
             pass
+    container = None
     try:
         import av  # type: ignore
 
@@ -103,14 +124,28 @@ def decode_audio_bytes(raw: bytes, ext: str) -> tuple[bytes, int, int, int] | No
         for frame in container.decode(stream):
             for rf in resampler.resample(frame):
                 chunks.append(bytes(rf.planes[0]))
+        for rf in resampler.resample(None):
+            chunks.append(bytes(rf.planes[0]))
         return b"".join(chunks), sr, 1, 16
     except Exception:
         return None
+    finally:
+        if container is not None:
+            try:
+                container.close()
+            except Exception:
+                pass
 
 
 def pcm_to_s16_16k(pcm: bytes, sr: int, channels: int, bps: int) -> bytes:
     if not pcm or sr <= 0 or channels <= 0 or bps not in (8, 16):
         return b""
+    frame_bytes = channels * (bps // 8)
+    aligned_len = (len(pcm) // frame_bytes) * frame_bytes
+    if aligned_len == 0:
+        return b""
+    if aligned_len != len(pcm):
+        pcm = pcm[:aligned_len]
     if sr == 16000 and channels == 1 and bps == 16:
         return pcm
     try:
@@ -177,6 +212,8 @@ def pcm_to_float16k(pcm: bytes, sr: int, channels: int, bps: int):
     import numpy as np  # type: ignore
 
     s16 = pcm_to_s16_16k(pcm, sr, channels, bps)
+    if not s16:
+        return np.zeros(0, dtype=np.float32)
     return np.frombuffer(s16, dtype=np.int16).astype(np.float32) / 32768.0
 
 
@@ -195,9 +232,21 @@ class ToolError(RuntimeError):
 
 
 def split_cmd_tokens(cmd_tmpl: str) -> list[str]:
+    try:
+        tokens = shlex.split(cmd_tmpl, posix=(os.name != "nt"))
+    except ValueError as exc:
+        raise ToolError(f"Invalid ASR command quoting: {exc}") from exc
     if os.name == "nt":
-        return [p[1:-1] if len(p) >= 2 and p[0] == p[-1] == '"' else p for p in shlex.split(cmd_tmpl, posix=False)]
-    return shlex.split(cmd_tmpl, posix=True)
+        cleaned: list[str] = []
+        for p in tokens:
+            if len(p) >= 2 and ((p[0] == p[-1] == '"') or (p[0] == p[-1] == "'")):
+                cleaned.append(p[1:-1])
+            else:
+                cleaned.append(p)
+        tokens = cleaned
+    if not tokens:
+        raise ToolError("ASR command cannot be empty")
+    return tokens
 
 
 def transcribe_via_cmd(cmd_tmpl: str, s16_16k: bytes) -> str:
@@ -258,7 +307,10 @@ def transcribe_via_batch_cmd(cmd_tmpl: str, items: list[tuple[str, bytes]]) -> d
         if res.returncode != 0:
             print(f"[asr-batch-cmd error rc={res.returncode}] {res.stderr.strip()}")
             return {}
-        raw_out = out_file.read_text(encoding="utf-8-sig") if out_file.exists() else res.stdout
+        try:
+            raw_out = out_file.read_text(encoding="utf-8-sig") if out_file.exists() else res.stdout
+        except UnicodeDecodeError as exc:
+            raise ToolError(f"Batch ASR output is not valid UTF-8: {exc}") from exc
         results: dict[str, str] = {}
         for line in raw_out.splitlines():
             if "\t" not in line:
@@ -271,6 +323,8 @@ def transcribe_via_batch_cmd(cmd_tmpl: str, items: list[tuple[str, bytes]]) -> d
 
 
 def transcribe_via_url(url: str, s16_16k: bytes, lang: str, model: str, prompt: str) -> str:
+    if not url.lower().startswith(("http://", "https://")):
+        raise ToolError(f"Invalid ASR URL (must start with http:// or https://): {url}")
     wav_bytes = s16_to_wav_bytes(s16_16k, 16000)
     boundary = f"----HLCC{uuid.uuid4().hex}"
     fields: list[tuple[str, str]] = [("language", lang)]
@@ -287,13 +341,13 @@ def transcribe_via_url(url: str, s16_16k: bytes, lang: str, model: str, prompt: 
     body.extend(wav_bytes)
     body.extend(f"\r\n--{boundary}--\r\n".encode("utf-8"))
 
-    req = urllib.request.Request(
-        url,
-        data=bytes(body),
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        method="POST",
-    )
     try:
+        req = urllib.request.Request(
+            url,
+            data=bytes(body),
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
         with urllib.request.urlopen(req, timeout=60) as resp:
             raw = resp.read().decode("utf-8", errors="replace").strip()
     except Exception as exc:
@@ -303,7 +357,8 @@ def transcribe_via_url(url: str, s16_16k: bytes, lang: str, model: str, prompt: 
         try:
             obj = json.loads(raw)
             if isinstance(obj, dict):
-                return str(obj.get("text", "")).strip()
+                val = obj.get("text")
+                return str(val).strip() if val is not None else ""
         except json.JSONDecodeError:
             pass
     return raw
@@ -346,6 +401,7 @@ def load_whisper(model_name: str, device_pref: str, batch_size: int = 1):
 def iter_audio_sources(src: Path):
     if not src.exists():
         raise ToolError(f"Audio source does not exist: {src}")
+    max_entry_bytes = 256 * 1024 * 1024
     if src.is_file() and src.suffix.lower() == ".zip":
         try:
             with zipfile.ZipFile(src, "r") as zf:
@@ -354,10 +410,13 @@ def iter_audio_sources(src: Path):
                         continue
                     ext = Path(info.filename).suffix.lower()
                     if ext in AUDIO_EXTS:
-                        yield info.filename.replace("\\", "/"), zf.read(info.filename), ext
+                        if info.file_size > max_entry_bytes:
+                            print(f"[skip] archive entry too large ({info.file_size} bytes): {info.filename}")
+                            continue
+                        yield info.filename.replace("\\", "/"), zf.read(info), ext
             return
-        except zipfile.BadZipFile as exc:
-            raise ToolError(f"Corrupted archive '{src}': {exc}") from exc
+        except (zipfile.BadZipFile, RuntimeError) as exc:
+            raise ToolError(f"Cannot read archive '{src}': {exc}") from exc
     if src.is_dir():
         files = sorted(
             (p for p in src.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTS),
@@ -380,14 +439,17 @@ def validate_subtitles_tsv(path: Path) -> int:
     count = 0
     for line_no, raw in enumerate(lines, start=1):
         s = raw.lstrip("\ufeff")
-        if not s.strip() or s.lstrip().startswith("#"):
+        if not s.strip() or s.startswith("#"):
             continue
-        cols = s.split("\t", 2)
-        if len(cols) < 3:
-            print(f"{path.name}:{line_no}: expected 3 tab columns (key\\tduration_ms\\ttext)")
+        cols = s.split("\t")
+        if len(cols) != 3:
+            print(f"{path.name}:{line_no}: expected exactly 3 tab columns (key\\tduration_ms\\ttext)")
             errors += 1
             continue
-        key = normalize_key(cols[0])
+        if cols[0] != cols[0].strip():
+            print(f"{path.name}:{line_no}: leading/trailing whitespace in key '{cols[0]}'")
+            errors += 1
+        key = normalize_key(cols[0].strip())
         if not key:
             print(f"{path.name}:{line_no}: empty key")
             errors += 1
@@ -422,14 +484,14 @@ def validate_titles_tsv(path: Path) -> int:
     count = 0
     for line_no, raw in enumerate(lines, start=1):
         s = raw.lstrip("\ufeff")
-        if not s.strip() or s.lstrip().startswith("#"):
+        if not s.strip() or s.startswith("#"):
             continue
-        cols = s.split("\t", 1)
-        if len(cols) < 2:
-            print(f"{path.name}:{line_no}: expected 2 tab columns (KEY\\tTEXT)")
+        cols = s.split("\t")
+        if len(cols) != 2:
+            print(f"{path.name}:{line_no}: expected exactly 2 tab columns (KEY\\tTEXT)")
             errors += 1
             continue
-        key = cols[0].strip()
+        key = cols[0].strip().upper()
         if not key:
             print(f"{path.name}:{line_no}: empty key")
             errors += 1
@@ -489,18 +551,24 @@ def cmd_build(args: argparse.Namespace, on_progress: Callable[[int, int, int, in
     retranscribe = getattr(args, "retranscribe", False)
     done_keys: set[str] = set()
     if out_tsv.exists():
-        for raw_line in out_tsv.read_text(encoding="utf-8-sig").splitlines():
+        try:
+            existing_lines = out_tsv.read_text(encoding="utf-8-sig").splitlines()
+        except UnicodeDecodeError as exc:
+            raise ToolError(f"Existing TSV '{out_tsv}' is not valid UTF-8: {exc}") from exc
+        for raw_line in existing_lines:
             if not raw_line.strip():
                 continue
-            if raw_line.lstrip().startswith("#"):
+            if raw_line.startswith("#"):
                 comments.append(raw_line)
                 continue
             cols = raw_line.split("\t", 2)
             if len(cols) < 3:
                 continue
-            k = normalize_key(cols[0])
+            k = normalize_key(clean_cell(cols[0]))
+            if not k or k in by_key:
+                continue
             by_key[k] = len(rows)
-            rows.append([k, cols[1].strip(), cols[2]])
+            rows.append([k, cols[1].strip(), clean_cell(cols[2])])
             if not retranscribe and not is_placeholder(cols[2]):
                 done_keys.add(k)
     if not comments:
@@ -518,6 +586,8 @@ def cmd_build(args: argparse.Namespace, on_progress: Callable[[int, int, int, in
     skipped_existing = 0
     recognized = 0
 
+    seen_gen: set[str] = set()
+    role_clean = clean_cell(args.role)
     for rel_path, raw, ext in iter_audio_sources(src):
         total += 1
         decoded = decode_audio_bytes(raw, ext)
@@ -532,8 +602,12 @@ def cmd_build(args: argparse.Namespace, on_progress: Callable[[int, int, int, in
             decode_failed += 1
             continue
 
-        key = normalize_key(rel_path)
-        text = f"[TODO:{Path(rel_path).stem}]"
+        safe_rel = clean_cell(rel_path)
+        key = normalize_key(safe_rel)
+        if not key or key in seen_gen:
+            continue
+        seen_gen.add(key)
+        text = f"[TODO:{clean_cell(Path(safe_rel).stem)}]"
         if dur_ms < args.min_speech_ms:
             text = "[SFX]"
             sfx_count += 1
@@ -572,7 +646,7 @@ def cmd_build(args: argparse.Namespace, on_progress: Callable[[int, int, int, in
                     raw_text = " ".join(s.text.strip() for s in segs if s.text.strip())
                 joined = clean_cell(raw_text)
                 if joined and not is_hallucination(joined):
-                    text = f"[{args.role}] {joined}" if args.role else joined
+                    text = f"[{role_clean}] {joined}" if role_clean else joined
                     recognized += 1
 
         generated.append((key, dur_ms, text))
@@ -590,7 +664,7 @@ def cmd_build(args: argparse.Namespace, on_progress: Callable[[int, int, int, in
                 generated[row_idx] = (
                     generated[row_idx][0],
                     generated[row_idx][1],
-                    f"[{args.role}] {joined}" if args.role else joined,
+                    f"[{role_clean}] {joined}" if role_clean else joined,
                 )
                 recognized += 1
 
@@ -605,10 +679,14 @@ def cmd_build(args: argparse.Namespace, on_progress: Callable[[int, int, int, in
         else:
             cur = rows[idx]
             changed = False
-            if cur[1] != str(dur_ms):
+            if (retranscribe or not cur[1]) and cur[1] != str(dur_ms):
                 cur[1] = str(dur_ms)
                 changed = True
-            if is_placeholder(cur[2]) and not is_placeholder(text):
+            should_replace_text = (
+                (is_placeholder(cur[2]) and (not is_placeholder(text) or (cur[2].startswith("[TODO") and text == "[SFX]")))
+                or (retranscribe and not is_placeholder(text) and cur[2] != text)
+            )
+            if should_replace_text:
                 cur[2] = text
                 changed = True
             if changed:
@@ -617,7 +695,7 @@ def cmd_build(args: argparse.Namespace, on_progress: Callable[[int, int, int, in
     if out_tsv.exists():
         shutil.copy2(out_tsv, out_tsv.with_suffix(".tsv.bak"))
     out_lines = comments + ["\t".join(r) for r in rows]
-    out_tsv.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    write_text_atomic(out_tsv, "\n".join(out_lines) + "\n")
     if on_progress and total > 0:
         print()
     todo_count = max(0, len(generated) - sfx_count - recognized - skipped_existing)
@@ -647,9 +725,14 @@ def cmd_check(args: argparse.Namespace) -> int:
     rc = 0
     for p in files:
         if args.fix:
-            txt = p.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-            fixed = [line.rstrip(" ") for line in txt.splitlines() if line.strip()]
-            p.write_text("\n".join(fixed) + "\n", encoding="utf-8")
+            try:
+                txt = p.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+            except UnicodeDecodeError as exc:
+                print(f"ERROR ({p.name}): Not valid UTF-8: {exc}", file=sys.stderr)
+                rc |= 1
+                continue
+            fixed = [line.rstrip(" ") for line in txt.splitlines()]
+            write_text_atomic(p, "\n".join(fixed) + ("\n" if fixed else ""))
             print(f"[fixed] {p}")
         if p.name.startswith("titles_"):
             rc |= validate_titles_tsv(p)
@@ -659,7 +742,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_probe(args: argparse.Namespace) -> int:
-    d = Path(args.mod_dir)
+    d = Path(args.mod_dir).resolve()
     if not d.is_dir():
         print(f"ERROR: Not a directory: {d}", file=sys.stderr)
         return 1
@@ -678,10 +761,15 @@ def cmd_probe(args: argparse.Namespace) -> int:
     print(f"liblist  : {'found' if (d / 'liblist.gam').exists() else 'not found'}")
     print(f"sound/   : {len(sound_keys)} audio files" if sound_dir else "sound/   : not found")
     for t in tsvs:
+        try:
+            tsv_lines = t.read_text(encoding="utf-8-sig").splitlines()
+        except UnicodeDecodeError as exc:
+            print(f"TSV      : {t.name} (ERROR: not valid UTF-8: {exc})")
+            continue
         keys = {
-            normalize_key(line.split("\t", 1)[0])
-            for line in t.read_text(encoding="utf-8-sig").splitlines()
-            if line.strip() and not line.lstrip().startswith("#") and "\t" in line
+            normalize_key(line.split("\t", 1)[0].strip())
+            for line in tsv_lines
+            if line.strip() and not line.startswith("#") and "\t" in line
         }
         missing = len(sound_keys - keys) if sound_keys else 0
         extra = f", missing_from_tsv={missing}" if sound_keys else ""
@@ -857,7 +945,7 @@ def tui_prompt(lang: str, label: str, default: str = "", required: bool = False)
         try:
             raw = input(f"{label}{suffix}: ").strip()
         except EOFError:
-            return default if default else None
+            return None
         if len(raw) >= 2 and ((raw[0] == '"' and raw[-1] == '"') or (raw[0] == "'" and raw[-1] == "'")):
             raw = raw[1:-1].strip()
         if raw:
@@ -886,6 +974,8 @@ def tui_select(vt: bool, lang: str, title: str, options: list[str], allow_esc: b
             print(f"\n  \x1b[2m{hint} ({s['or_num']} 1-{len(options)})\x1b[0m" if vt else f"\n  {hint} ({s['or_num']} 1-{len(options)})")
 
             ch = msvcrt.getwch()
+            if ch == "\x03":
+                raise KeyboardInterrupt
             if ch in ("\r", "\n"):
                 return idx
             if allow_esc and ch == "\x1b":
@@ -975,6 +1065,9 @@ def run_tui() -> int:
                 elif asr_choice == 3:
                     tui_header(vt, lang, s["asr_url_sub"])
                     asr_val = tui_prompt(lang, "URL", "http://127.0.0.1:8000/v1/audio/transcriptions") or ""
+                    if asr_val and not asr_val.lower().startswith(("http://", "https://")):
+                        asr_val = "http://" + asr_val
+                    lang_val = tui_prompt(lang, s["w_lang"], "en") or "en"
                 else:
                     m_idx = tui_select(vt, lang, s["w_model"], [s["w_base"], "small", s["w_medium"], s["w_large"]])
                     if m_idx is None:
@@ -1016,7 +1109,7 @@ def run_tui() -> int:
                 if d:
                     print()
                     cmd_init(argparse.Namespace(mod_dir=d))
-        except ToolError as exc:
+        except (ToolError, OSError, UnicodeDecodeError, ValueError) as exc:
             print(f"\nERROR: {exc}")
         except KeyboardInterrupt:
             print(s["cancelled"])
@@ -1031,10 +1124,13 @@ def resolve_asr_options(args: argparse.Namespace) -> None:
     if low in ("none", "off", "no"):
         args.no_whisper = True
     elif low.startswith(("http://", "https://")):
+        args.no_whisper = False
         args.asr_url = asr
     elif "{dir}" in asr:
+        args.no_whisper = False
         args.asr_batch_cmd = asr
     else:
+        args.no_whisper = False
         args.asr_cmd = asr
 
 

@@ -71,9 +71,42 @@ std::vector<std::wstring> WrapTextWith(const std::wstring& text, int maxW, const
 }
 
 template <typename MeasureFn>
+void AppendWordChunksFitting(const std::wstring& prefix, const std::wstring& text,
+                             int maxLines, int maxW, const MeasureFn& measureWidth,
+                             std::vector<std::wstring>& out) {
+    const size_t limit = static_cast<size_t>(std::max(1, maxLines));
+    std::vector<std::wstring> words;
+    for (size_t i = 0; i < text.size(); ) {
+        while (i < text.size() && (text[i] == L' ' || text[i] == L'\n')) ++i;
+        if (i >= text.size()) break;
+        size_t j = text.find_first_of(L" \n", i);
+        if (j == std::wstring::npos) j = text.size();
+        words.push_back(text.substr(i, j - i));
+        i = j;
+    }
+    if (words.empty()) return;
+
+    std::wstring cur;
+    for (const auto& w : words) {
+        std::wstring cand = cur.empty() ? w : (cur + L" " + w);
+        if (!cur.empty() && WrapTextWith(prefix + cand, maxW, measureWidth).size() > limit) {
+            out.push_back(std::move(cur));
+            cur = w;
+        } else {
+            cur = std::move(cand);
+        }
+    }
+    if (!cur.empty()) out.push_back(std::move(cur));
+}
+
+template <typename MeasureFn>
 void AppendSubClausesFitting(const std::wstring& prefix, const std::wstring& clause,
                              int maxLines, int maxW, const MeasureFn& measureWidth,
                              std::vector<std::wstring>& out) {
+    if (maxLines <= 0) {
+        out.push_back(clause);
+        return;
+    }
     if (WrapTextWith(prefix + clause, maxW, measureWidth).size() <= static_cast<size_t>(maxLines)) {
         out.push_back(clause);
         return;
@@ -100,45 +133,13 @@ void AppendSubClausesFitting(const std::wstring& prefix, const std::wstring& cla
             if (WrapTextWith(prefix + p, maxW, measureWidth).size() <= static_cast<size_t>(maxLines)) {
                 out.push_back(p);
             } else {
-                // Fallback: split by words into maxLines chunks.
-                std::vector<std::wstring> lines = WrapTextWith(prefix + p, maxW, measureWidth);
-                if (!prefix.empty() && !lines.empty()) {
-                    if (lines[0].rfind(prefix, 0) == 0) {
-                        lines[0] = lines[0].substr(prefix.size());
-                    } else {
-                        lines = WrapTextWith(p, maxW, measureWidth);
-                    }
-                }
-                for (size_t i = 0; i < lines.size(); i += static_cast<size_t>(maxLines)) {
-                    std::wstring chunk;
-                    for (size_t j = i; j < std::min(lines.size(), i + static_cast<size_t>(maxLines)); ++j) {
-                        if (!chunk.empty()) chunk += L' ';
-                        chunk += TrimWs(lines[j]);
-                    }
-                    if (!chunk.empty()) out.push_back(std::move(chunk));
-                }
+                AppendWordChunksFitting(prefix, p, maxLines, maxW, measureWidth, out);
             }
         }
         return;
     }
 
-    // Fallback: word-level chunking.
-    std::vector<std::wstring> lines = WrapTextWith(prefix + clause, maxW, measureWidth);
-    if (!prefix.empty() && !lines.empty()) {
-        if (lines[0].rfind(prefix, 0) == 0) {
-            lines[0] = lines[0].substr(prefix.size());
-        } else {
-            lines = WrapTextWith(clause, maxW, measureWidth);
-        }
-    }
-    for (size_t i = 0; i < lines.size(); i += static_cast<size_t>(maxLines)) {
-        std::wstring chunk;
-        for (size_t j = i; j < std::min(lines.size(), i + static_cast<size_t>(maxLines)); ++j) {
-            if (!chunk.empty()) chunk += L' ';
-            chunk += TrimWs(lines[j]);
-        }
-        if (!chunk.empty()) out.push_back(std::move(chunk));
-    }
+    AppendWordChunksFitting(prefix, clause, maxLines, maxW, measureWidth, out);
 }
 
 template <typename MeasureFn>
@@ -197,6 +198,10 @@ std::vector<CaptionPage> BuildCaptionPages(const std::wstring& fullText, ULONGLO
     size_t totalWeight = 0;
     for (const auto& pb : pageBodies) totalWeight += std::max<size_t>(1, pb.size());
 
+    const ULONGLONG pageCount = static_cast<ULONGLONG>(pageBodies.size());
+    const ULONGLONG minPageDur = std::max<ULONGLONG>(1ULL, std::min<ULONGLONG>(400ULL, totalDur / pageCount));
+    const ULONGLONG reservePerPage = (totalDur >= pageCount * 1200ULL) ? 1200ULL : minPageDur;
+
     std::vector<CaptionPage> pages;
     pages.reserve(pageBodies.size());
     ULONGLONG cursor = startMs;
@@ -205,15 +210,15 @@ std::vector<CaptionPage> BuildCaptionPages(const std::wstring& fullText, ULONGLO
         if (i + 1 < pageBodies.size()) {
             size_t w = std::max<size_t>(1, pageBodies[i].size());
             ULONGLONG dur = (totalDur * w) / totalWeight;
-            if (totalDur >= static_cast<ULONGLONG>(pageBodies.size()) * 1500ULL) {
+            if (totalDur >= pageCount * 1500ULL) {
                 dur = std::max<ULONGLONG>(dur, 1500ULL);
             }
-            ULONGLONG remainingMin = (totalDur >= static_cast<ULONGLONG>(pageBodies.size()) * 1200ULL)
-                                     ? static_cast<ULONGLONG>(pageBodies.size() - 1 - i) * 1200ULL : 0ULL;
-            if (cursor + dur + remainingMin > expireMs && expireMs > cursor + remainingMin) {
-                dur = expireMs - cursor - remainingMin;
+            dur = std::max<ULONGLONG>(minPageDur, dur);
+            ULONGLONG remainingMin = static_cast<ULONGLONG>(pageBodies.size() - 1 - i) * reservePerPage;
+            if (cursor + dur + remainingMin > expireMs) {
+                dur = (expireMs > cursor + remainingMin) ? (expireMs - cursor - remainingMin) : minPageDur;
             }
-            endMs = std::min(expireMs, cursor + std::max<ULONGLONG>(400ULL, dur));
+            endMs = std::min(expireMs, cursor + dur);
         }
         pages.push_back({prefix + pageBodies[i], cursor, endMs});
         cursor = endMs;

@@ -12,6 +12,14 @@
 
 namespace render {
 
+namespace {
+struct SrwExclusiveGuard {
+    SRWLOCK* lock;
+    explicit SrwExclusiveGuard(SRWLOCK& l) : lock(&l) { AcquireSRWLockExclusive(lock); }
+    ~SrwExclusiveGuard() { ReleaseSRWLockExclusive(lock); }
+};
+} // namespace
+
 void OverlayRenderer::InvalidateFonts() noexcept {
     atlas_.Invalidate();
     voxAtlas_.Invalidate();
@@ -21,7 +29,7 @@ void OverlayRenderer::InvalidateFonts() noexcept {
 
 void OverlayRenderer::DrawActiveTitles(glfont::GlApi& gl, core::CaptionState& state,
                                        int screenW, int screenH, int fontH) {
-    ULONGLONG nowMs = GetTickCount64();
+    ULONGLONG nowMs = state.gameMs;
     int lineStep = fontH + 4;
     for (size_t idx = 0; idx < state.activeTitles.size(); ) {
         const auto& at = state.activeTitles[idx];
@@ -63,7 +71,11 @@ void OverlayRenderer::DrawActiveTitles(glfont::GlApi& gl, core::CaptionState& st
                 : std::clamp(static_cast<int>(at.x * static_cast<float>(screenW)),
                              safeMargin, std::max(safeMargin, screenW - safeMargin - w));
             int y = baseY + static_cast<int>(li) * lineStep;
-            titleAtlas_.DrawText(gl, x, y, lines[li], 255, 255, 255, static_cast<uint8_t>(alpha), false);
+            const bool hasCol = (at.r != 0 || at.g != 0 || at.b != 0);
+            uint8_t cr = hasCol ? at.r : 255;
+            uint8_t cg = hasCol ? at.g : 255;
+            uint8_t cb = hasCol ? at.b : 255;
+            titleAtlas_.DrawText(gl, x, y, lines[li], cr, cg, cb, static_cast<uint8_t>(alpha), false);
         }
     }
 }
@@ -103,10 +115,10 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
     if (!gl.Load()) return;
     HGLRC ctx = gl.wglGetCurrentContext();
     if (!ctx) return;
+    gl.ResolveExtensions();
 
-    AcquireSRWLockExclusive(&state.lock);
+    SrwExclusiveGuard lockGuard(state.lock);
     if (state.IsGamePausedLocked(GetTickCount64()) || (state.captions.empty() && state.activeTitles.empty())) {
-        ReleaseSRWLockExclusive(&state.lock);
         return;
     }
 
@@ -122,7 +134,6 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
         core::LogMsg("[gl] atlas_ failed: %s", res.error().c_str());
         gl.glPopClientAttrib();
         gl.glPopAttrib();
-        ReleaseSRWLockExclusive(&state.lock);
         return;
     }
     bool voxReady = voxAtlas_.EnsureReady(gl, ctx, L"Tahoma", tall, true, false).has_value();
@@ -133,6 +144,8 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
         gl.glGetIntegerv(glfont::GlApi::kCurrentProgram, &prevProg);
         if (prevProg != 0) gl.glUseProgram(0);
     }
+
+    if (gl.glViewport) gl.glViewport(0, 0, screenW, screenH);
 
     if (gl.glActiveTextureARB) {
         for (int u = 1; u <= 3; ++u) {
@@ -379,8 +392,6 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
     if (prevProg != 0 && gl.glUseProgram) {
         gl.glUseProgram(static_cast<glfont::GlApi::GLuint>(prevProg));
     }
-
-    ReleaseSRWLockExclusive(&state.lock);
 }
 
 } // namespace render

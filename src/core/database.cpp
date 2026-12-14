@@ -3,13 +3,23 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <cctype>
 #include <charconv>
 #include <fstream>
 #include <memory>
 #include <ranges>
 
+#include "core/log.hpp"
+
 namespace subs {
+
+namespace {
+constexpr char AsciiLower(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+constexpr char AsciiUpper(char c) noexcept {
+    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c;
+}
+} // namespace
 
 std::string Database::NormalizeKey(std::string_view sv) {
     while (!sv.empty() && (sv.front() == '!' || sv.front() == '*' || sv.front() == '#' ||
@@ -18,7 +28,7 @@ std::string Database::NormalizeKey(std::string_view sv) {
     }
     std::string s(sv);
     for (char& c : s) {
-        c = (c == '\\') ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        c = (c == '\\') ? '/' : AsciiLower(c);
     }
     if (s.starts_with("sound/")) s.erase(0, 6);
     if (s.ends_with(".wav") || s.ends_with(".mp3")) s.erase(s.size() - 4);
@@ -45,8 +55,9 @@ std::string_view Database::StripBom(std::string_view sv) noexcept {
 }
 
 std::expected<size_t, std::string> Database::LoadSubtitlesTsv(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(core::PathFromUtf8(path), std::ios::binary);
     if (!f) return std::unexpected("Could not open subtitles TSV: " + path);
+    StringMap<SubtitleEntry> parsed;
     size_t count = 0;
     std::string line;
     while (std::getline(f, line)) {
@@ -79,22 +90,27 @@ std::expected<size_t, std::string> Database::LoadSubtitlesTsv(const std::string&
         if (dur == 0) dur = 2000;
         std::string txt = UnescapeNewlines(cols[2]);
         if (!key.empty() && !txt.empty()) {
-            subtitles[std::move(key)] = {dur, std::move(txt)};
+            parsed[std::move(key)] = {dur, std::move(txt)};
             ++count;
         }
+    }
+    if (f.bad()) return std::unexpected("I/O error reading subtitles TSV: " + path);
+    for (auto& [k, v] : parsed) {
+        subtitles[k] = std::move(v);
     }
     return count;
 }
 
 std::string Database::UpperTrimTitleKey(std::string_view raw) {
     std::string out(Config::TrimView(raw));
-    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (char& c : out) c = AsciiUpper(c);
     return out;
 }
 
 std::expected<size_t, std::string> Database::LoadTitlesTsv(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(core::PathFromUtf8(path), std::ios::binary);
     if (!f) return std::unexpected("Could not open titles TSV: " + path);
+    StringMap<std::string> parsed;
     size_t count = 0;
     std::string line;
     while (std::getline(f, line)) {
@@ -106,18 +122,22 @@ std::expected<size_t, std::string> Database::LoadTitlesTsv(const std::string& pa
         std::string key = UpperTrimTitleKey(sv.substr(0, t1));
         std::string txt = UnescapeNewlines(sv.substr(t1 + 1));
         if (!key.empty()) {
-            titles[std::move(key)] = std::move(txt);
+            parsed[std::move(key)] = std::move(txt);
             ++count;
         }
+    }
+    if (f.bad()) return std::unexpected("I/O error reading titles TSV: " + path);
+    for (auto& [k, v] : parsed) {
+        titles[k] = std::move(v);
     }
     return count;
 }
 
 std::vector<std::string> Database::GlobDir(const std::string& dir, const std::string& pattern) {
     std::vector<std::string> files;
-    WIN32_FIND_DATAA fd{};
-    std::string query = dir + "\\" + pattern;
-    HANDLE raw = FindFirstFileA(query.c_str(), &fd);
+    WIN32_FIND_DATAW fd{};
+    std::wstring queryW = core::PathFromUtf8(dir + "\\" + pattern).wstring();
+    HANDLE raw = FindFirstFileW(queryW.c_str(), &fd);
     if (raw == INVALID_HANDLE_VALUE) return files;
     struct FindCloser {
         void operator()(HANDLE h) const noexcept {
@@ -127,20 +147,21 @@ std::vector<std::string> Database::GlobDir(const std::string& dir, const std::st
     std::unique_ptr<void, FindCloser> hGuard(raw);
     do {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            files.push_back(dir + "\\" + fd.cFileName);
+            files.push_back(dir + "\\" + core::WideToUtf8(fd.cFileName));
         }
-    } while (FindNextFileA(hGuard.get(), &fd));
+    } while (FindNextFileW(hGuard.get(), &fd));
     std::ranges::sort(files);
     return files;
 }
 
 std::string Database::ReadLiblistFallbackDir(const std::string& dir) {
-    std::ifstream f(dir + "\\liblist.gam");
+    std::ifstream f(core::PathFromUtf8(dir + "\\liblist.gam"), std::ios::binary);
     if (!f.is_open()) return "";
     std::string line;
     while (std::getline(f, line)) {
         std::string_view sv = Config::TrimView(line);
-        if (sv.size() < 12 || Config::Lower(sv.substr(0, 12)) != "fallback_dir") continue;
+        if (sv.size() <= 12 || Config::Lower(sv.substr(0, 12)) != "fallback_dir") continue;
+        if (sv[12] != ' ' && sv[12] != '\t' && sv[12] != '"') continue;
         size_t q1 = sv.find('"', 12);
         if (q1 == std::string_view::npos) continue;
         size_t q2 = sv.find('"', q1 + 1);
@@ -151,9 +172,11 @@ std::string Database::ReadLiblistFallbackDir(const std::string& dir) {
     return "";
 }
 
-void Database::ReloadAll(const std::string& exeDir, const std::string& gameDir, const Config& cfg) {
+ReloadResult Database::ReloadAll(const std::string& exeDir, const std::string& gameDir, const Config& cfg) {
     Database tmp;
-    bool anyLoaded = false;
+    ReloadResult rr{};
+    bool anyTitleFilesFound = false;
+    bool anyTitleFailed = false;
 
     auto loadDir = [&](const std::string& modName) {
         if (modName.empty()) return;
@@ -163,13 +186,15 @@ void Database::ReloadAll(const std::string& exeDir, const std::string& gameDir, 
         auto hlccSubs = GlobDir(hlccDir, cfg.subtitles_pattern);
         auto subFiles = !hlccSubs.empty() ? std::move(hlccSubs) : GlobDir(legacyDir, cfg.subtitles_pattern);
         for (const auto& f : subFiles) {
-            if (tmp.LoadSubtitlesTsv(f).has_value()) anyLoaded = true;
+            if (tmp.LoadSubtitlesTsv(f).has_value()) rr.subsLoaded = true;
         }
 
         auto hlccTitles = GlobDir(hlccDir, cfg.titles_pattern);
         auto titleFiles = !hlccTitles.empty() ? std::move(hlccTitles) : GlobDir(legacyDir, cfg.titles_pattern);
+        if (!titleFiles.empty()) anyTitleFilesFound = true;
         for (const auto& f : titleFiles) {
-            if (tmp.LoadTitlesTsv(f).has_value()) anyLoaded = true;
+            if (tmp.LoadTitlesTsv(f).has_value()) rr.titlesLoaded = true;
+            else anyTitleFailed = true;
         }
     };
 
@@ -186,10 +211,16 @@ void Database::ReloadAll(const std::string& exeDir, const std::string& gameDir, 
         loadDir(gameDir);
     }
 
-    if (anyLoaded) {
+    if (rr.subsLoaded) {
         subtitles.swap(tmp.subtitles);
-        titles.swap(tmp.titles);
     }
+    if (rr.titlesLoaded) {
+        titles.swap(tmp.titles);
+    } else if (rr.subsLoaded && !anyTitleFilesFound && !anyTitleFailed) {
+        titles.clear();
+        rr.titlesCleared = true;
+    }
+    return rr;
 }
 
 const SubtitleEntry* Database::FindSubtitle(std::string_view rawKey, std::string& outNorm) const {
