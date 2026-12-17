@@ -40,6 +40,7 @@ struct RoleRule {
 
 struct Config {
     // [Filtering]
+    bool enable_subtitles = true;
     std::string captions_mode = "full"; // "full" or "dialogue"
     float max_distance = 650.0f;
     float glass_max_distance = 320.0f;
@@ -72,15 +73,16 @@ struct Config {
     int bg_radius = 8;
     int max_lines = 4;
     int max_lines_per_caption = 3;
+    std::string ui_lang; // empty = follow subtitle language, or "ru"/"en"
+    bool enable_f8_menu = true;
+    bool enable_f10_reload = true;
 
     // [HUD]
     bool hud_compact_armor = false;
     float hud_scale = 1.0f;
-    bool enable_gl_flashlight = true;
-    float gl_flashlight_intensity = 1.0f;
-    bool gl_flashlight_hide_vanilla = true;
 
     // [Files]
+    std::string raw_language = "auto";
     std::string language = "auto";
     std::string fallback_dir = "valve";
     std::string subtitles_pattern = "subtitles*.tsv";
@@ -119,6 +121,27 @@ struct Config {
     std::expected<void, std::string> LoadIni(const std::string& path,
                                              std::string_view activeGameDir = {},
                                              std::string_view liblistFallbackDir = {});
+
+    /**
+     * @brief Updates subtitles.ini in-place, preserving comments and [Mod:*] sections.
+     *
+     * If a key is already overridden inside [Mod:<activeGameDir>], updates it there;
+     * otherwise updates or appends it in its canonical global section.
+     */
+    std::expected<void, std::string> SaveIniInPlace(const std::string& path,
+                                                    std::string_view activeGameDir = {}) const;
+
+    /**
+     * @brief Resets all UI-editable settings to clean HLCC defaults (with built-in
+     *        per-mod defaults for bshift/gearbox/hl1mmod), preserving custom colors/roles.
+     */
+    void ResetToDefaults(std::string_view activeGameDir = {});
+
+    bool IsUiRussian() const noexcept {
+        if (ui_lang == "ru") return true;
+        if (ui_lang == "en") return false;
+        return language == "ru";
+    }
 
     std::pair<Rgb, RoleCat> Classify(std::string_view normKey, std::string_view text = {}) const;
     bool IsCategoryEnabled(RoleCat cat) const noexcept;

@@ -7,6 +7,7 @@
 #include "core/caption_state.hpp"
 #include "core/config.hpp"
 #include "core/database.hpp"
+#include "core/input_capture_logic.hpp"
 #include "core/log.hpp"
 #include "core/text_layout.hpp"
 
@@ -60,13 +61,12 @@ void TestConfigAndModProfiles(const std::string& root) {
     assert(okGearbox);
     assert(cfgGearbox.enable_hev == false);
     assert(cfgGearbox.hud_compact_armor == true);
-    assert(cfgGearbox.enable_gl_flashlight == false);
 
     subs::Config cfgMmod;
     bool okMmod = cfgMmod.LoadIni(iniPath, "hl1mmod", "valve").has_value();
     assert(okMmod);
     assert(cfgMmod.hud_scale >= 0.99f && cfgMmod.hud_scale <= 1.01f);
-    assert(cfgMmod.enable_gl_flashlight == false);
+    assert(cfgMmod.restore_unused_hev == false);
 
     // captions_mode toggling
     assert(cfgValve.IsCategoryEnabled(subs::RoleCat::SFX));
@@ -381,6 +381,127 @@ void TestAuditRegressionCases(const std::string& root) {
     assert(hotSt.captions[0].pages.empty());
     const auto* eRu = hotSt.db.FindSubtitle("scientist/hi", normOut);
     assert(eRu != nullptr && eRu->text == "[Scientist] Privet");
+
+    // 16. Config::SaveIniInPlace preserves comments, updates [Mod:<gameDir>] overrides in-place,
+    //     uncomments modified defaults, and round-trips cleanly via LoadIni.
+    fs::path saveIniPath = tmpRoot / "save_test.ini";
+    {
+        std::ofstream(saveIniPath, std::ios::binary)
+            << "; Header comment\r\n"
+            << "[Visual]\r\n"
+            << "style=default\r\n"
+            << "font_size=20\r\n"
+            << "; bg_alpha=128\r\n"
+            << "; bg_radius=8\r\n"
+            << "\r\n"
+            << "[HUD]\r\n"
+            << "hud_scale=1.0\r\n"
+            << "\r\n"
+            << "[Files]\r\n"
+            << "language=auto\r\n"
+            << "\r\n"
+            << "[Filtering]\r\n"
+            << "captions_mode=full\r\n"
+            << "\r\n"
+            << "[Mod:bshift]\r\n"
+            << "hud_scale=1.5\r\n";
+    }
+    subs::Config saveCfg;
+    assert(saveCfg.LoadIni(saveIniPath.string(), "bshift").has_value());
+    assert(std::fabs(saveCfg.hud_scale - 1.5f) < 0.01f);
+    saveCfg.style = "hl2";
+    saveCfg.bg_alpha = 200;       // differs from default -> uncomments `; bg_alpha=128`
+    saveCfg.hud_scale = 1.8f;     // overridden in [Mod:bshift] -> must update [Mod:bshift], not [HUD]
+    saveCfg.ui_lang = "en";       // new key -> appended to [Visual]
+    saveCfg.ApplyLanguage("ru");  // updates language=ru in [Files]
+    assert(saveCfg.SaveIniInPlace(saveIniPath.string(), "bshift").has_value());
+
+    std::string savedRaw;
+    {
+        std::ifstream in(saveIniPath, std::ios::binary);
+        savedRaw.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    assert(savedRaw.contains("; Header comment"));
+    assert(savedRaw.contains("style=hl2"));
+    assert(savedRaw.contains("bg_alpha=200"));
+    assert(savedRaw.contains("; bg_radius=8")); // untouched default comment
+    assert(savedRaw.contains("ui_lang=en"));
+    assert(savedRaw.contains("language=ru"));
+
+    subs::Config reloadBshift, reloadValve;
+    assert(reloadBshift.LoadIni(saveIniPath.string(), "bshift").has_value());
+    assert(reloadValve.LoadIni(saveIniPath.string(), "valve").has_value());
+    assert(reloadBshift.style == "hl2");
+    assert(reloadBshift.bg_alpha == 200);
+    assert(reloadBshift.ui_lang == "en");
+    assert(reloadBshift.language == "ru");
+    assert(std::fabs(reloadBshift.hud_scale - 1.8f) < 0.01f);
+    assert(std::fabs(reloadValve.hud_scale - 1.0f) < 0.01f); // global [HUD] untouched!
+
+    // 17. VirtualMouse & CursorModeResolver (F8 overlay input capture logic)
+    {
+        using namespace core::input_capture;
+        VirtualMouse vm;
+        vm.SetBounds(800.0f, 600.0f);
+        vm.Reset(400.0f, 300.0f);
+        vm.AddDelta(500.0f, -400.0f);
+        assert(vm.X() == 799.0f && vm.Y() == 0.0f);
+        assert(vm.TakeMotion() == 900.0f);
+        assert(vm.TakeMotion() == 0.0f);
+        vm.AddWheel(2.0f);
+        assert(vm.TakeWheel() == 2.0f && vm.TakeWheel() == 0.0f);
+
+        CursorModeResolver res(CursorMode::Auto);
+        assert(res.Update(false, true, false, 30.0f) == CursorOwner::System);
+        assert(res.Update(false, true, true, 100.0f) == CursorOwner::System); // at screen edge -> no switch
+        assert(res.Update(false, true, false, 40.0f) == CursorOwner::Software); // >= 64px off-edge -> Software
+        assert(!res.SystemTracks());
+        assert(res.Update(true, true, false, 0.0f) == CursorOwner::System); // real cursor moved -> back to System
+        assert(res.SystemTracks());
+    }
+
+    // 18. CaptionState::PushAudioLogLocked ring cap & newest-first ordering
+    {
+        core::CaptionState logSt;
+        for (int i = 0; i < 225; ++i) {
+            logSt.PushAudioLogLocked({
+                "raw_" + std::to_string(i), "norm_" + std::to_string(i), "txt",
+                core::AudioLogStatus::Matched, subs::RoleCat::NPC, 10.0f, 1.0f, 1.0f, 1000, 0
+            });
+        }
+        assert(logSt.recentAudio.size() == 200);
+        assert(logSt.recentAudio.front().normKey == "norm_224");
+        assert(logSt.recentAudio.back().normKey == "norm_25");
+    }
+
+    // 19. Config::ResetToDefaults restores global and per-mod defaults while preserving custom colors
+    {
+        subs::Config rc;
+        rc.named_colors["color_custom"] = {11, 22, 33};
+        rc.style = "hl2";
+        rc.font_size = 36;
+        rc.bg_alpha = 250;
+        rc.enable_subtitles = false;
+        rc.hud_scale = 2.2f;
+        rc.ResetToDefaults("bshift");
+        assert(rc.style == "default");
+        assert(rc.font_size == 0);
+        assert(rc.bg_alpha == 128);
+        assert(rc.enable_subtitles == true);
+        assert(rc.enable_hev == false);
+        assert(rc.hud_compact_armor == true);
+        assert(std::fabs(rc.hud_scale - 1.5f) < 0.01f);
+        assert(rc.named_colors.contains("color_custom"));
+        assert(rc.named_colors["color_custom"].r == 11);
+
+        rc.ResetToDefaults("valve");
+        assert(rc.enable_hev == true);
+        assert(rc.hud_compact_armor == false);
+        assert(std::fabs(rc.hud_scale - 1.0f) < 0.01f);
+
+        assert(rc.ApplySettingKey("style", "custom"));
+        assert(rc.style == "custom");
+    }
 }
 
 } // namespace

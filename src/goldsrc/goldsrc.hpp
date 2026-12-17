@@ -61,24 +61,6 @@ struct event_api_t {
     void (*EV_PlayerTrace)(float* start, float* end, int traceFlags, int ignore_pe, pmtrace_t* tr); // 0x3c
 };
 
-struct dlight_t {
-    float origin[3];
-    float radius;
-    uint8_t color[3];
-    uint8_t pad;
-    float die;
-    float decay;
-    float minlight;
-    int key;
-    int dark;
-};
-
-// Partial GoldSrc efx_api_t (CL_AllocDlight verified at slot 52 / offset 0xD0)
-struct efx_api_t {
-    void* _pad00[52];
-    dlight_t* (*CL_AllocDlight)(int key); // 0xD0
-};
-
 struct triangleapi_t {
     int   version;
     void  (*RenderMode)(int mode);
@@ -176,7 +158,7 @@ struct cl_enginefunc_t {
     char* (*COM_ParseFile)(char* data, char* token);
     void  (*COM_FreeFile)(void* buffer);
     triangleapi_t* pTriAPI;
-    efx_api_t* pEfxAPI;
+    void* pEfxAPI;
     event_api_t* pEventAPI;
 };
 

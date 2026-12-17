@@ -105,7 +105,7 @@ void HudFboScaler::ResumeCapture() {
 }
 
 void HudFboScaler::CompositeScaled(glfont::GlApi& gl, int w, int h, float scale) {
-    if (failed_ || !tex_ || w <= 0 || h <= 0) return;
+    if (failed_ || !tex_ || w <= 0 || h <= 0 || texW_ != w || texH_ != h) return;
     if (!gl.wglGetCurrentContext || gl.wglGetCurrentContext() != ctx_) return;
     gl.ResolveExtensions();
 
@@ -169,11 +169,16 @@ void HudFboScaler::CompositeScaled(glfont::GlApi& gl, int w, int h, float scale)
     };
 
     const float halfCap = (scale > 1.0f) ? (0.50f / scale) : 1.0f;
-    const float blSrcX1 = std::min(0.26f, halfCap);
+    const float blSrcX1 = std::min(0.30f, halfCap);
     const float brSrcX0 = std::max(0.76f, 1.0f - halfCap);
-    const float tlSrcX1 = std::min(0.46f, halfCap);
     const float trSrcX0 = std::max(0.80f, 1.0f - halfCap);
     const float mrSrcX0 = std::max(0.84f, 1.0f - halfCap);
+    const float trX     = 1.0f - (1.0f - trSrcX0) * scale;
+    const float mrX     = 1.0f - (1.0f - mrSrcX0) * scale;
+    // Allow top-left (weapon selection buckets) to expand up to min(trX, mrX, 0.78)
+    // without overlapping top-right flashlight or middle-right pickup strip.
+    const float tlMaxDestX = std::min({trX, mrX, 0.78f});
+    const float tlSrcX1 = std::min(0.48f, (scale > 1.0f) ? (tlMaxDestX / scale) : 1.0f);
     const float tlSrcY1 = std::min(0.30f, halfCap);
     const float trSrcY1 = std::min(0.20f, halfCap);
     const float blSrcY0 = std::max(0.85f, 1.0f - halfCap);
@@ -196,8 +201,6 @@ void HudFboScaler::CompositeScaled(glfont::GlApi& gl, int w, int h, float scale)
     // 6. Remaining uncovered center/gap regions (1:1 unscaled, non-overlapping)
     const float tlX = tlSrcX1 * scale;
     const float tlY = tlSrcY1 * scale;
-    const float trX = 1.0f - (1.0f - trSrcX0) * scale;
-    const float mrX = 1.0f - (1.0f - mrSrcX0) * scale;
     const float blY = 1.0f - (1.0f - blSrcY0) * scale;
     const float mrY = (mrSrcY < blSrcY0) ? (1.0f - (1.0f - mrSrcY) * scale) : blY;
     const float blX = blSrcX1 * scale;

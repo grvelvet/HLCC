@@ -110,7 +110,8 @@ void OverlayRenderer::DrawRoundedRect(glfont::GlApi& gl, int x0, int y0, int x1,
     gl.glEnable(glfont::GlApi::kTexture2D);
 }
 
-void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int screenW, int screenH) {
+void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state,
+                             int screenW, int screenH, bool showPreview) {
     if (screenW <= 0 || screenH <= 0) return;
     if (!gl.Load()) return;
     HGLRC ctx = gl.wglGetCurrentContext();
@@ -118,7 +119,13 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
     gl.ResolveExtensions();
 
     SrwExclusiveGuard lockGuard(state.lock);
-    if (state.IsGamePausedLocked(GetTickCount64()) || (state.captions.empty() && state.activeTitles.empty())) {
+    const ULONGLONG realNow = GetTickCount64();
+    const bool hasToast = !state.toastText.empty() && realNow < state.toastUntilRealMs;
+    const bool paused = state.IsGamePausedLocked(realNow);
+    const bool usePreview = showPreview && (paused || !state.cfg.enable_subtitles || state.captions.empty());
+    const bool drawCaptions = (!paused && state.cfg.enable_subtitles && !state.captions.empty()) || usePreview;
+    const bool drawTitles = !paused && !state.activeTitles.empty();
+    if (!drawCaptions && !drawTitles && !hasToast) {
         return;
     }
 
@@ -180,14 +187,41 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
 
     int fontH = atlas_.LineHeight();
 
-    if (!state.activeTitles.empty()) {
+    if (drawTitles) {
         int titleTall = std::max(16, (screenH * 24) / 1080);
         if (titleAtlas_.EnsureReady(gl, ctx, L"Trebuchet MS", titleTall, false, false).has_value()) {
             DrawActiveTitles(gl, state, screenW, screenH, titleAtlas_.LineHeight());
         }
     }
 
-    if (!state.captions.empty()) {
+    if (drawCaptions) {
+        std::deque<core::ActiveCaption> previewStorage;
+        if (usePreview) {
+            const bool ru = cfg.IsUiRussian();
+            auto getCol = [&](std::string_view k, subs::Rgb def) {
+                auto it = cfg.named_colors.find(k);
+                return (it != cfg.named_colors.end()) ? it->second : def;
+            };
+            core::ActiveCaption c1;
+            c1.text = ru
+                ? L"[\u0423\u0447\u0451\u043D\u044B\u0439] \u0414\u043E\u0431\u0440\u043E\u0435 \u0443\u0442\u0440\u043E, \u043C\u0438\u0441\u0442\u0435\u0440 \u0424\u0440\u0438\u043C\u0435\u043D. \u041F\u043E\u0445\u043E\u0436\u0435, \u0432\u044B \u0441\u0435\u0433\u043E\u0434\u043D\u044F \u043E\u043F\u043E\u0437\u0434\u0430\u043B\u0438."
+                : L"[Scientist] Good morning, Mr. Freeman. Looks like you're running late.";
+            c1.color = getCol("color_scientist", {255, 165, 55});
+            c1.cat = subs::RoleCat::NPC;
+            c1.start_ms = 0;
+            c1.expire_ms = state.gameMs + 5000ULL;
+            previewStorage.push_back(std::move(c1));
+            if (cfg.IsCategoryEnabled(subs::RoleCat::SFX)) {
+                core::ActiveCaption c2;
+                c2.text = ru ? L"[\u0414\u0432\u0435\u0440\u044C \u043E\u0442\u043A\u0440\u044B\u0432\u0430\u0435\u0442\u0441\u044F]" : L"[Door opens]";
+                c2.color = getCol("color_sfx", {185, 195, 205});
+                c2.cat = subs::RoleCat::SFX;
+                c2.start_ms = 0;
+                c2.expire_ms = state.gameMs + 5000ULL;
+                previewStorage.push_back(std::move(c2));
+            }
+        }
+        auto& activeCaps = usePreview ? previewStorage : state.captions;
         const bool isHl2Style = (cfg.style == "hl2");
         const int padX = 16, padY = isHl2Style ? 10 : 8;
         const int safeMargin = std::max(16, std::min(screenW, screenH) / 40);
@@ -234,18 +268,20 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
         };
 
         std::vector<std::vector<RenderLine>> perCap;
-        perCap.reserve(state.captions.size());
+        perCap.reserve(activeCaps.size());
         int totalLines = 0;
         ULONGLONG hl2CapElapsedMs = 0;
         ULONGLONG hl2CapDurMs = 1;
-        for (size_t ci = 0; ci < state.captions.size(); ++ci) {
-            auto& cap = state.captions[ci];
-            float fIn = (state.gameMs >= cap.start_ms)
-                ? std::clamp(static_cast<float>(state.gameMs - cap.start_ms) / 150.0f, 0.0f, 1.0f)
-                : 0.0f;
-            float fOut = (cap.expire_ms > state.gameMs)
-                ? std::clamp(static_cast<float>(cap.expire_ms - state.gameMs) / 220.0f, 0.0f, 1.0f)
-                : 0.0f;
+        for (size_t ci = 0; ci < activeCaps.size(); ++ci) {
+            auto& cap = activeCaps[ci];
+            float fIn = usePreview ? 1.0f
+                : ((state.gameMs >= cap.start_ms)
+                    ? std::clamp(static_cast<float>(state.gameMs - cap.start_ms) / 150.0f, 0.0f, 1.0f)
+                    : 0.0f);
+            float fOut = usePreview ? 1.0f
+                : ((cap.expire_ms > state.gameMs)
+                    ? std::clamp(static_cast<float>(cap.expire_ms - state.gameMs) / 220.0f, 0.0f, 1.0f)
+                    : 0.0f);
             uint8_t capAlpha = static_cast<uint8_t>(std::lround(255.0f * std::min(fIn, fOut)));
 
             const bool useItalic = voxReady && (cap.cat == subs::RoleCat::VOX || core::IsSfxCat(cap.cat) ||
@@ -283,7 +319,7 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
                 for (size_t p = 0; (p = hl2Full.find(L"||", p)) != std::wstring::npos;) {
                     hl2Full.replace(p, 2, L"\n");
                 }
-                if (ci + 1 == state.captions.size()) {
+                if (ci + 1 == activeCaps.size()) {
                     hl2CapDurMs = (cap.expire_ms > cap.start_ms) ? (cap.expire_ms - cap.start_ms) : 1ULL;
                     hl2CapElapsedMs = (state.gameMs >= cap.start_ms) ? (state.gameMs - cap.start_ms) : 0;
                 }
@@ -302,11 +338,11 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
         }
         const int effMaxLines = isHl2Style ? std::min(cfg.max_lines, 4) : cfg.max_lines;
         while (perCap.size() > 1 && totalLines > effMaxLines) {
-            size_t victim = core::SelectEvictionIndex(state.captions);
+            size_t victim = core::SelectEvictionIndex(activeCaps);
             if (victim >= perCap.size()) break;
             totalLines -= static_cast<int>(perCap[victim].size());
             perCap.erase(perCap.begin() + static_cast<ptrdiff_t>(victim));
-            state.captions.erase(state.captions.begin() + static_cast<ptrdiff_t>(victim));
+            activeCaps.erase(activeCaps.begin() + static_cast<ptrdiff_t>(victim));
         }
         const int baseBottomY = screenH - (screenH * cfg.bottom_margin_pct) / 100;
         const uint8_t bgAlpha = static_cast<uint8_t>(std::clamp(cfg.bg_alpha, 0, 255));
@@ -379,6 +415,29 @@ void OverlayRenderer::Render(glfont::GlApi& gl, core::CaptionState& state, int s
                 gl.glDisable(glfont::GlApi::kScissorTest);
             }
         }
+    }
+
+    if (hasToast) {
+        ULONGLONG rem = state.toastUntilRealMs - realNow;
+        float fade = (rem < 350ULL) ? (static_cast<float>(rem) / 350.0f) : 1.0f;
+        uint8_t aText = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(255.0f * fade)), 0, 255));
+        uint8_t aBg   = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(240.0f * fade)), 0, 240));
+        glfont::FontAtlas& tAtlas = speakerReady ? speakerAtlas_ : atlas_;
+        int tw = tAtlas.MeasureWidth(gl, state.toastText);
+        int th = tAtlas.LineHeight();
+        int padX = 14, padY = 7;
+        int bx0 = std::max(12, (screenW - (tw + padX * 2)) / 2);
+        int by0 = 18;
+        int bx1 = std::min(screenW - 12, bx0 + tw + padX * 2);
+        int by1 = by0 + th + padY * 2;
+        // Native Half-Life VGUI2 olive-green toast with 1px 3D bevel and gold bar
+        DrawRoundedRect(gl, bx0, by0, bx1, by1, 0, 76, 88, 68, aBg);
+        DrawRoundedRect(gl, bx0, by0, bx1, by0 + 1, 0, 136, 145, 128, aText);
+        DrawRoundedRect(gl, bx0, by0, bx0 + 1, by1, 0, 136, 145, 128, aText);
+        DrawRoundedRect(gl, bx0, by1 - 1, bx1, by1, 0, 40, 46, 34, aText);
+        DrawRoundedRect(gl, bx1 - 1, by0 + 1, bx1, by1, 0, 40, 46, 34, aText);
+        DrawRoundedRect(gl, bx0 + 1, by0 + 1, bx0 + 4, by1 - 1, 0, 196, 181, 80, aText);
+        tAtlas.DrawText(gl, bx0 + padX, by0 + padY, state.toastText, 216, 222, 211, aText, false);
     }
 
     gl.glMatrixMode(glfont::GlApi::kTexture);

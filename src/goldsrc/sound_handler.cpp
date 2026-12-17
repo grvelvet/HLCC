@@ -293,9 +293,13 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
                         norm.starts_with("drill/") || norm.starts_with("intro/") ||
                         norm.starts_with("radio/"));
         ReleaseSRWLockShared(&st.lock);
-        if (logMiss) {
+        {
             AcquireSRWLockExclusive(&st.lock);
-            bool first = st.loggedMissingSounds.insert(norm).second;
+            st.PushAudioLogLocked({
+                sfx->name, norm, "", core::AudioLogStatus::Missed,
+                subs::RoleCat::NPC, 0.0f, fvol, 1.0f, 0, GetTickCount64()
+            });
+            bool first = logMiss && st.loggedMissingSounds.insert(norm).second;
             ReleaseSRWLockExclusive(&st.lock);
             if (first) {
                 core::LogMsg("[sfx-miss] raw='%s' norm='%s'", sfx->name, norm.c_str());
@@ -305,6 +309,7 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
     }
     auto [color, cat] = st.cfg.Classify(norm, entry->text);
     bool isSfx = core::IsSfxCat(cat);
+    bool subsEnabled = st.cfg.enable_subtitles;
     bool catEnabled = st.cfg.IsCategoryEnabled(cat);
     float minVol = isSfx ? st.cfg.sfx_min_volume : st.cfg.min_volume;
     bool useAttnCutoff = st.cfg.use_attenuation_cutoff;
@@ -314,11 +319,21 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
     uint32_t durMs = ComputeCaptionDurationMs(entry->duration_ms, entry->text);
     bool autoWavTiming = st.cfg.auto_wav_timing;
     if (isSfx) durMs = std::clamp(durMs, 1100u, 2200u);
-    std::wstring wtext = core::Utf8ToWide(entry->text);
+    std::string utf8Text = entry->text;
+    std::wstring wtext = core::Utf8ToWide(utf8Text);
     int sfxCooldownMs = st.cfg.sfx_cooldown_ms;
     int maxSfxCaps = st.cfg.max_sfx_captions;
     bool isNoOcc = st.cfg.IsNoOcclusionPrefix(norm);
     ReleaseSRWLockShared(&st.lock);
+
+    auto recordSkip = [&](const char* reason, float d, float pvol, float occ) {
+        AcquireSRWLockExclusive(&st.lock);
+        st.PushAudioLogLocked({
+            sfx->name, norm, reason, core::AudioLogStatus::Skipped,
+            cat, d, pvol, occ, durMs, GetTickCount64()
+        });
+        ReleaseSRWLockExclusive(&st.lock);
+    };
 
     if (autoWavTiming && !isSfx) {
         if (uint32_t wavMs = ProbeWavDurationMs(sfx->name); wavMs > 0) {
@@ -326,7 +341,8 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
         }
     }
 
-    if (!catEnabled || fvol < minVol || wtext.empty()) {
+    if (!subsEnabled || !catEnabled || fvol < minVol || wtext.empty()) {
+        recordSkip(!subsEnabled ? "disabled" : (!catEnabled ? "category_off" : "low_vol"), 0.0f, fvol, 1.0f);
         core::LogMsg("[sfx-skip] filtered raw='%s' norm='%s' cat=%d vol=%.2f",
                      sfx->name, norm.c_str(), static_cast<int>(cat), fvol);
         return;
@@ -385,6 +401,7 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
             // Primary filter: perceived volume (distance attenuation * occlusion factor).
             float ceilingDist = isNoOcc ? std::max(effMaxDist, noOccMaxDist) : std::max(effMaxDist, 1400.0f);
             if (dist > ceilingDist) {
+                recordSkip("too_far", dist, perceivedVol, occFactor);
                 core::LogMsg("[sfx-skip] too_far raw='%s' norm='%s' dist=%.0f max=%.0f atten=%.2f",
                              sfx->name, norm.c_str(), dist, ceilingDist, attenuation);
                 return;
@@ -394,17 +411,20 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
                 perceivedVol *= occFactor;
             }
             if (!isNoOcc && perceivedVol < minVol) {
+                recordSkip("too_quiet", dist, perceivedVol, occFactor);
                 core::LogMsg("[sfx-skip] too_quiet raw='%s' norm='%s' dist=%.0f vol=%.2f occ=%.2f pvol=%.2f min=%.2f atten=%.2f",
                              sfx->name, norm.c_str(), dist, fvol, occFactor, perceivedVol, minVol, attenuation);
                 return;
             }
         } else {
             if (dist > effMaxDist) {
+                recordSkip("too_far", dist, perceivedVol, occFactor);
                 core::LogMsg("[sfx-skip] too_far raw='%s' norm='%s' dist=%.0f max=%.0f atten=%.2f",
                              sfx->name, norm.c_str(), dist, effMaxDist, attenuation);
                 return;
             }
             if (shouldCheckOcc && occFactor < 0.5f) {
+                recordSkip("occluded", dist, perceivedVol, occFactor);
                 core::LogMsg("[sfx-skip] occluded raw='%s' norm='%s' dist=%.0f atten=%.2f",
                              sfx->name, norm.c_str(), dist, attenuation);
                 return;
@@ -490,6 +510,10 @@ void HandleSound(int entnum, int entchannel, bool isStatic, sfx_t* sfx, float* o
     }
     st.captions.push_back(std::move(cap));
     while (st.captions.size() > 16) st.captions.pop_front();
+    st.PushAudioLogLocked({
+        sfx->name, norm, std::move(utf8Text), core::AudioLogStatus::Matched,
+        cat, dist, perceivedVol, occFactor, durMs, GetTickCount64()
+    });
     ReleaseSRWLockExclusive(&st.lock);
     core::LogMsg("[sfx-ok] raw='%s' norm='%s' ent=%d ch=%d global=%d dist=%.0f vol=%.2f occ=%.2f pvol=%.2f atten=%.2f dur=%ums",
                  sfx->name, norm.c_str(), entnum, entchannel, static_cast<int>(isGlobal),

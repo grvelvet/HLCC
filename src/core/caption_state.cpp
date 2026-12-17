@@ -60,6 +60,27 @@ void CaptionState::ClearBuffersLocked() {
     sfxCooldowns.clear();
 }
 
+void CaptionState::InvalidateCaptionPagesLocked() {
+    for (auto& c : captions) {
+        c.pages.clear();
+        c.cachedWrapW = 0;
+        c.cachedMaxLines = -1;
+    }
+}
+
+void CaptionState::PushAudioLogLocked(AudioLogEntry entry) {
+    constexpr size_t kMaxRecentAudio = 200;
+    recentAudio.push_front(std::move(entry));
+    while (recentAudio.size() > kMaxRecentAudio) {
+        recentAudio.pop_back();
+    }
+}
+
+void CaptionState::SetToastLocked(std::wstring msg, ULONGLONG durationMs) {
+    toastText = std::move(msg);
+    toastUntilRealMs = GetTickCount64() + durationMs;
+}
+
 size_t CaptionState::DropForChannelLocked(int entnum, int channel, const std::string* keyFilter, bool fadeOut) {
     auto matches = [&](const ActiveCaption& c) {
         if (c.entnum != entnum || c.channel != channel) return false;
@@ -128,7 +149,7 @@ bool CaptionState::ReloadAllFromDisk(bool reloadDb) {
 
     bool logEnabled = false;
     float logHudScale = 1.0f;
-    int logCompact = 0, logFlash = 0, logHev = 0, logRestoreHev = 0;
+    int logCompact = 0, logHev = 0, logRestoreHev = 0;
     size_t logSubs = 0, logTitles = 0, logRoles = 0;
 
     AcquireSRWLockExclusive(&lock);
@@ -157,7 +178,6 @@ bool CaptionState::ReloadAllFromDisk(bool reloadDb) {
     logEnabled = cfg.debug_log;
     logHudScale = cfg.hud_scale;
     logCompact = static_cast<int>(cfg.hud_compact_armor);
-    logFlash = static_cast<int>(cfg.enable_gl_flashlight);
     logHev = static_cast<int>(cfg.enable_hev);
     logRestoreHev = static_cast<int>(cfg.restore_unused_hev);
     logSubs = db.subtitles.size();
@@ -170,12 +190,40 @@ bool CaptionState::ReloadAllFromDisk(bool reloadDb) {
         LogMsg("[ini] %s", res.error().c_str());
     }
     if (needDbReload) {
-        LogMsg("[reload] gameDir=%s fb=%s hudScale=%.2f compact=%d flash=%d hev=%d restoreHev=%d subs=%zu titles=%zu roles=%zu",
+        LogMsg("[reload] gameDir=%s fb=%s hudScale=%.2f compact=%d hev=%d restoreHev=%d subs=%zu titles=%zu roles=%zu",
                gameDirCopy.c_str(), fbDir.c_str(), logHudScale,
-               logCompact, logFlash, logHev, logRestoreHev,
+               logCompact, logHev, logRestoreHev,
                logSubs, logTitles, logRoles);
     }
     return res.has_value();
+}
+
+bool CaptionState::SaveIniToDisk() {
+    AcquireSRWLockShared(&lock);
+    std::string pathCopy = iniPath;
+    std::string gameDirCopy = activeGameDir;
+    subs::Config cfgCopy = cfg;
+    ReleaseSRWLockShared(&lock);
+
+    auto res = cfgCopy.SaveIniInPlace(pathCopy, gameDirCopy);
+    if (!res) {
+        LogMsg("[ini] Save failed: %s", res.error().c_str());
+        return false;
+    }
+
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    std::wstring pathW = PathFromUtf8(pathCopy).wstring();
+    bool hasStat = (GetFileAttributesExW(pathW.c_str(), GetFileExInfoStandard, &fad) != FALSE);
+
+    AcquireSRWLockExclusive(&lock);
+    if (hasStat) iniMtime = fad.ftLastWriteTime;
+    consoleStyleOverride.reset();
+    consoleModeOverride.reset();
+    consoleDebugOverride.reset();
+    ReleaseSRWLockExclusive(&lock);
+
+    LogMsg("[ini] Saved settings to %s (mod=%s)", pathCopy.c_str(), gameDirCopy.c_str());
+    return true;
 }
 
 void CaptionState::CheckIniHotReload() {

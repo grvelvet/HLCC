@@ -10,9 +10,9 @@ HLCC compiles as a 32-bit `version.dll` proxy placed next to `hl.exe`, split int
 
 | Layer | Responsibility |
 | :--- | :--- |
-| **`core/`** | Pure C++23 subtitle logic (no OpenGL or GoldSrc dependencies; compiles standalone for unit tests): INI/profile parser, TSV loader, key normalization, thread-safe caption queue, SFX cooldowns, and text wrapping/pagination. |
-| **`render/`** | OpenGL overlay and visual extras: GDI glyph atlas (`gl_font`), `default`/`hl2` subtitle & title renderer (`overlay_render`), FBO HUD scaler (`hud_fbo_scaler`), and 3D OpenGL flashlight (`flashlight_gl`). |
-| **`goldsrc/`** | Engine ABI, x86 inline hooks (`hw.dll`, `client.dll`, `opengl32.dll`), sound filtering/attenuation/occlusion, HEV cue restoration, and console commands. |
+| **`core/`** | Pure C++23 subtitle logic (no OpenGL or GoldSrc dependencies; compiles standalone for unit tests): INI/profile parser & in-place saver (`SaveIniInPlace`, `ResetToDefaults`), TSV loader, key normalization, thread-safe caption & audio-log queue, SFX cooldowns, text pagination, and `VirtualMouse` input logic. |
+| **`render/`** | OpenGL overlay and visual extras: GDI glyph atlas (`gl_font`), `default`/`hl2`/`custom` subtitle & title renderer (`overlay_render`), VGUI2-styled `F8` settings overlay (`settings_overlay`), and FBO HUD scaler (`hud_fbo_scaler`). |
+| **`goldsrc/`** | Engine ABI, x86 inline hooks (`hw.dll`, `client.dll`, `opengl32.dll`), Win32/SDL2 `F8` input capture (`input_capture`), sound filtering/attenuation/occlusion, HEV cue restoration, and console commands. |
 | **`proxy/`** | Thin `version.dll` forwarder to `%SystemRoot%\System32\version.dll` that starts `goldsrc::InitMod()`. |
 
 For a file-by-file symbol index, see [docs/CODE_MAP.md](docs/CODE_MAP.md).
@@ -43,10 +43,11 @@ For a file-by-file symbol index, see [docs/CODE_MAP.md](docs/CODE_MAP.md).
 1. **Subtitles Without Recompiling**:
    - Create `hlcc/<mod_dir>/subtitles_en.tsv` (and/or `subtitles_ru.tsv`, `titles_ru.tsv`).
    - Keep `fallback_dir=valve` in `hlcc/subtitles.ini` so base Half-Life lines are inherited automatically.
-   - Use `[Mod:<gameDir>]` in `hlcc/subtitles.ini` for per-mod overrides (`hud_scale`, `hud_compact_armor`, `enable_gl_flashlight`, `enable_hev`, `restore_unused_hev`, `no_occlusion_max_distance`).
+   - Use `[Mod:<gameDir>]` in `hlcc/subtitles.ini` for per-mod overrides (`hud_scale`, `hud_compact_armor`, `enable_hev`, `restore_unused_hev`, `no_occlusion_max_distance`).
    - Optionally add a `[Roles]` section (`prefix=color_name, category`) for mod-specific sound folders, or `no_occlusion_prefixes=` for scripted behind-wall scenes.
 2. **Debugging In-Game**:
-   - Set `debug_log=1` in `hlcc/subtitles.ini` (or `subtitles_debug 1` in console) and check `hlcc/subtitles_debug.log` for raw/normalized sound keys, `[sfx-miss]` entries, distances, and occlusion checks.
+   - Press **`F8`** and open the **Audio Log** tab to inspect matched, filtered (`SKIP`), and missing (`MISS`) sound keys, distances, volumes, and occlusion in real time, or click **Reload (`F10`)** after editing `.tsv` files.
+   - Set `debug_log=1` in `hlcc/subtitles.ini` (or `subtitles_debug 1` in console / `Audio Log` tab) and check `hlcc/subtitles_debug.log` for detailed `[sfx-miss]`, distance, and occlusion logs.
    - Console toggles (`subtitles_style`, `subtitles_mode`, `subtitles_reload`, `subtitles_clear`) apply without restarting the game.
 
 ---

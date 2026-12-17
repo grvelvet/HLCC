@@ -60,6 +60,25 @@ struct ActiveTitle {
     ULONGLONG fadeout_ms = 1000;
 };
 
+enum class AudioLogStatus : uint8_t {
+    Matched = 0,
+    Skipped = 1,
+    Missed = 2
+};
+
+struct AudioLogEntry {
+    std::string rawName;
+    std::string normKey;
+    std::string detail; // matched UTF-8 subtitle text, or skip reason
+    AudioLogStatus status = AudioLogStatus::Matched;
+    subs::RoleCat cat = subs::RoleCat::NPC;
+    float dist = 0.0f;
+    float vol = 0.0f;
+    float occ = 1.0f;
+    uint32_t durMs = 0;
+    ULONGLONG tickMs = 0;
+};
+
 inline bool IsSfxCat(subs::RoleCat c) noexcept {
     return c == subs::RoleCat::SFX || c == subs::RoleCat::SFX_DANGER;
 }
@@ -109,6 +128,9 @@ struct CaptionState {
 
     std::deque<ActiveCaption> captions;
     std::vector<ActiveTitle> activeTitles;
+    std::deque<AudioLogEntry> recentAudio;
+    std::wstring toastText;
+    ULONGLONG toastUntilRealMs = 0;
     std::string lastCapKey;
     ULONGLONG lastCapMs = 0;
     std::unordered_map<std::string, ULONGLONG> sfxCooldowns;
@@ -126,9 +148,13 @@ struct CaptionState {
 
     std::string SfxGroupKey(std::string_view norm) const;
     void ClearBuffersLocked();
+    void InvalidateCaptionPagesLocked();
+    void PushAudioLogLocked(AudioLogEntry entry);
+    void SetToastLocked(std::wstring msg, ULONGLONG durationMs = 2400);
     size_t DropForChannelLocked(int entnum, int channel, const std::string* keyFilter, bool fadeOut = false);
     bool IsGamePausedLocked(ULONGLONG nowRealMs) const noexcept;
     bool ReloadAllFromDisk(bool reloadDb);
+    bool SaveIniToDisk();
     void CheckIniHotReload();
 };
 

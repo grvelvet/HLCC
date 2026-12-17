@@ -11,10 +11,11 @@ clang++ --target=i686-w64-mingw32 -std=c++23 -fno-exceptions -O2 -Wall -Wextra -
   core\text_layout.cpp ^
   render\gl_font.cpp ^
   render\hud_fbo_scaler.cpp ^
-  render\flashlight_gl.cpp ^
   render\overlay_render.cpp ^
+  render\settings_overlay.cpp ^
   goldsrc\hook_x86.cpp ^
   goldsrc\hev_restore.cpp ^
+  goldsrc\input_capture.cpp ^
   goldsrc\sound_handler.cpp ^
   goldsrc\engine_hooks.cpp ^
   proxy\main.cpp ^

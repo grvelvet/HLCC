@@ -10,6 +10,7 @@
 
 #include "core/log.hpp"
 #include "goldsrc/hook_x86.hpp"
+#include "goldsrc/input_capture.hpp"
 #include "goldsrc/sound_handler.hpp"
 
 namespace goldsrc {
@@ -49,6 +50,70 @@ BOOL CALLBACK LoadModDataOnce(PINIT_ONCE, PVOID, PVOID*) {
 
 void EnsureModDataLoaded() {
     InitOnceExecuteOnce(&g_modDataOnce, LoadModDataOnce, nullptr, nullptr);
+}
+
+void HookClientEngfuncs(cl_enginefunc_t* eng, bool inDllMain = false);
+
+void ReloadDatabaseOnly() {
+    auto& st = g_ctx.captions;
+    AcquireSRWLockShared(&st.lock);
+    std::string exeDirCopy = st.exeDir;
+    std::string gameDirCopy = st.activeGameDir;
+    subs::Config cfgCopy = st.cfg;
+    ReleaseSRWLockShared(&st.lock);
+
+    subs::Database tmpDb;
+    subs::ReloadResult dbRes = tmpDb.ReloadAll(exeDirCopy, gameDirCopy, cfgCopy);
+
+    AcquireSRWLockExclusive(&st.lock);
+    st.wavDurationCache.clear();
+    st.loggedMissingSounds.clear();
+    if (dbRes.subsLoaded) st.db.subtitles.swap(tmpDb.subtitles);
+    if (dbRes.titlesLoaded) st.db.titles.swap(tmpDb.titles);
+    else if (dbRes.titlesCleared) st.db.titles.clear();
+    ReleaseSRWLockExclusive(&st.lock);
+}
+
+void ReloadFromOverlay(bool showToast) {
+    EnsureModDataLoaded();
+    cl_enginefunc_t* eng = g_ctx.engfuncs.load(std::memory_order_acquire);
+    if (eng && eng->pfnGetGameDirectory) {
+        const char* gd = eng->pfnGetGameDirectory();
+        if (gd && *gd) {
+            AcquireSRWLockExclusive(&g_ctx.captions.lock);
+            g_ctx.captions.activeGameDir = gd;
+            ReleaseSRWLockExclusive(&g_ctx.captions.lock);
+        }
+    }
+    {
+        AcquireSRWLockExclusive(&g_ctx.captions.lock);
+        g_ctx.captions.consoleStyleOverride.reset();
+        g_ctx.captions.consoleModeOverride.reset();
+        g_ctx.captions.consoleDebugOverride.reset();
+        ReleaseSRWLockExclusive(&g_ctx.captions.lock);
+    }
+    g_ctx.captions.ReloadAllFromDisk(true);
+    if (showToast) {
+        AcquireSRWLockExclusive(&g_ctx.captions.lock);
+        bool ru = g_ctx.captions.cfg.IsUiRussian();
+        g_ctx.captions.SetToastLocked(
+            ru ? L"HLCC: \u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u0438 \u0441\u0443\u0431\u0442\u0438\u0442\u0440\u044B \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D\u044B"
+               : L"HLCC: Settings & subtitles reloaded");
+        ReleaseSRWLockExclusive(&g_ctx.captions.lock);
+    }
+}
+
+void EnsureHudHooksPatched() {
+    cl_enginefunc_t* eng = g_ctx.engfuncs.load(std::memory_order_acquire);
+    if (eng) HookClientEngfuncs(eng);
+    cl_enginefunc_t* cachedClientEng = nullptr;
+    {
+        HookGuard guard;
+        cachedClientEng = g_ctx.clientEngfuncs;
+    }
+    if (cachedClientEng && cachedClientEng != eng) {
+        HookClientEngfuncs(cachedClientEng);
+    }
 }
 
 void __cdecl Cmd_SubtitlesReload() {
@@ -196,16 +261,58 @@ BOOL WINAPI Hook_WglSwapBuffers(HDC hdc) {
     if (IsShuttingDown()) return orig ? orig(hdc) : TRUE;
 
     EnsureModDataLoaded();
+    HWND hwnd = hdc ? WindowFromDC(hdc) : nullptr;
     int sw = g_ctx.screenW.load(std::memory_order_relaxed);
     int sh = g_ctx.screenH.load(std::memory_order_relaxed);
-    if (g_ctx.hudFboCapturedThisFrame.exchange(false, std::memory_order_acq_rel) &&
-        sw > 0 && sh > 0 && g_ctx.gl.Load().has_value()) {
-        AcquireSRWLockShared(&g_ctx.captions.lock);
-        float hudScale = g_ctx.captions.cfg.hud_scale;
-        ReleaseSRWLockShared(&g_ctx.captions.lock);
-        g_ctx.hudFbo.CompositeScaled(g_ctx.gl, sw, sh, hudScale);
+    if ((sw <= 0 || sh <= 0) && hwnd) {
+        RECT rc{};
+        if (GetClientRect(hwnd, &rc) && rc.right > rc.left && rc.bottom > rc.top) {
+            sw = rc.right - rc.left;
+            sh = rc.bottom - rc.top;
+        }
     }
-    g_ctx.overlay.Render(g_ctx.gl, g_ctx.captions, sw, sh);
+
+    bool enableF8 = true;
+    bool enableF10 = true;
+    {
+        AcquireSRWLockShared(&g_ctx.captions.lock);
+        enableF8 = g_ctx.captions.cfg.enable_f8_menu;
+        enableF10 = g_ctx.captions.cfg.enable_f10_reload;
+        ReleaseSRWLockShared(&g_ctx.captions.lock);
+    }
+
+    if (enableF10) {
+        bool down = input_capture::IsRealKeyDown(VK_F10, hwnd);
+        if (down && !g_ctx.prevF10Down) {
+            ReloadFromOverlay(true);
+        }
+        g_ctx.prevF10Down = down;
+    }
+    if (enableF8) {
+        bool down = input_capture::IsRealKeyDown(VK_F8, hwnd);
+        if (down && !g_ctx.prevF8Down) {
+            g_ctx.settingsOverlay.Toggle();
+        }
+        g_ctx.prevF8Down = down;
+    }
+
+    input_capture::SetCaptured(g_ctx.settingsOverlay.IsOpen(), hwnd);
+
+    g_ctx.overlay.Render(g_ctx.gl, g_ctx.captions, sw, sh, g_ctx.settingsOverlay.PreviewEnabled());
+
+    if (g_ctx.settingsOverlay.IsOpen() && sw > 0 && sh > 0) {
+        render::UiInput uiIn = input_capture::PollFrameInput(hwnd, sw, sh);
+        render::SettingsCallbacks cb{
+            .onReload = [] { ReloadFromOverlay(true); },
+            .onRevert = [] { ReloadFromOverlay(false); },
+            .onLanguageChanged = [] { ReloadDatabaseOnly(); },
+            .onHudHooksNeeded = [] { EnsureHudHooksPatched(); },
+        };
+        g_ctx.settingsOverlay.Render(g_ctx.gl, g_ctx.captions, sw, sh, uiIn, cb);
+        if (!g_ctx.settingsOverlay.IsOpen()) {
+            input_capture::SetCaptured(false, hwnd);
+        }
+    }
     return orig ? orig(hdc) : TRUE;
 }
 
@@ -216,19 +323,11 @@ int __cdecl Hook_HUD_Redraw(float time, int intermission) {
     EnsureModDataLoaded();
     auto& st = g_ctx.captions;
     AcquireSRWLockShared(&st.lock);
-    bool cfgFlash = st.cfg.enable_gl_flashlight;
     float cfgHudScale = st.cfg.hud_scale;
-    float cfgIntensity = st.cfg.gl_flashlight_intensity;
-    bool flashActive = cfgFlash && !st.IsGamePausedLocked(GetTickCount64()) && g_ctx.IsFlashlightActiveLocked();
     ReleaseSRWLockShared(&st.lock);
 
     int sw = g_ctx.screenW.load(std::memory_order_relaxed);
     int sh = g_ctx.screenH.load(std::memory_order_relaxed);
-    if (flashActive && !intermission && sw > 0 && sh > 0 && g_ctx.gl.Load().has_value()) {
-        if (HGLRC ctx = g_ctx.gl.wglGetCurrentContext()) {
-            g_ctx.glFlashlight.Render(g_ctx.gl, ctx, sw, sh, cfgIntensity);
-        }
-    }
     g_ctx.prevHealthMaxX = g_ctx.curHealthMaxX;
     g_ctx.prevArmorMinX = g_ctx.curArmorMinX;
     g_ctx.curHealthMaxX = 0;
@@ -245,9 +344,11 @@ int __cdecl Hook_HUD_Redraw(float time, int intermission) {
     int ret = orig ? orig(time, intermission) : 0;
     if (captured) {
         g_ctx.hudFbo.EndCapture();
-        g_ctx.hudFboCapturedThisFrame.store(true, std::memory_order_release);
+        g_ctx.hudFbo.CompositeScaled(g_ctx.gl, sw, sh, cfgHudScale);
     }
-    st.CheckIniHotReload();
+    if (!g_ctx.settingsOverlay.IsOpen()) {
+        st.CheckIniHotReload();
+    }
 
     cl_enginefunc_t* eng = g_ctx.engfuncs.load(std::memory_order_acquire);
     if (!eng || !eng->pfnGetScreenInfo) return ret;
@@ -338,13 +439,6 @@ void __cdecl Hook_V_CalcRefdef(ref_params_t* pparams) {
     g_ctx.viewAngles[2] = pparams->viewangles[2];
     ReleaseSRWLockExclusive(&g_ctx.viewLock);
     g_ctx.hasViewOrg.store(true, std::memory_order_release);
-
-    ULONGLONG now = GetTickCount64();
-    float dt = (g_ctx.swayLastRealMs > 0 && now > g_ctx.swayLastRealMs)
-        ? std::clamp(static_cast<float>(now - g_ctx.swayLastRealMs) * 0.001f, 0.001f, 0.1f)
-        : 0.016f;
-    g_ctx.swayLastRealMs = now;
-    g_ctx.glFlashlight.UpdateSway(pparams->viewangles[0], pparams->viewangles[1], dt);
 }
 
 void __cdecl Hook_HUD_Reset() {
@@ -354,7 +448,6 @@ void __cdecl Hook_HUD_Reset() {
         AcquireSRWLockExclusive(&st.lock);
         g_ctx.ClearAllBuffersLocked();
         g_ctx.hev.ResetLocked();
-        g_ctx.glFlashlight.ResetSway();
         st.clockPrevTime = -1.0f;
         st.clockFracMs = 0.0f;
         st.lastClientTime = 0.0f;
@@ -408,67 +501,6 @@ int __cdecl Hook_MsgFunc_WeapPickup(const char* pszName, int iSize, void* pbuf) 
         std::span<const std::byte> buf{static_cast<const std::byte*>(pbuf), static_cast<size_t>(iSize)};
         int id = std::to_integer<int>(buf[0]);
         g_ctx.hev.OnWeapPickup(g_ctx.captions, g_ctx.engfuncs.load(std::memory_order_acquire), id);
-    }
-    return orig ? orig(pszName, iSize, pbuf) : 1;
-}
-
-dlight_t* __cdecl Hook_CL_AllocDlight(int key) {
-    auto orig = LoadFn<FnAllocDlight>(g_ctx.origAllocDlight);
-    if (IsShuttingDown()) return orig ? orig(key) : &g_ctx.dummyFlashDlight;
-
-    int localIdx = 1;
-    cl_enginefunc_t* eng = g_ctx.engfuncs.load(std::memory_order_acquire);
-    if (eng && eng->GetLocalPlayer) {
-        if (void* lp = eng->GetLocalPlayer()) {
-            int idx = *reinterpret_cast<const int*>(lp);
-            if (idx > 0 && idx <= 64) localIdx = idx;
-        }
-    }
-    if (key == localIdx) {
-        ULONGLONG now = GetTickCount64();
-        bool suppressVanilla = false;
-        AcquireSRWLockExclusive(&g_ctx.captions.lock);
-        if (g_ctx.dlightFlashMs != 0 && now >= g_ctx.dlightFlashMs && (now - g_ctx.dlightFlashMs) < 120) {
-            if (g_ctx.dlightFlashStreak < 10) ++g_ctx.dlightFlashStreak;
-        } else {
-            g_ctx.dlightFlashStreak = 1;
-        }
-        g_ctx.dlightFlashMs = now;
-        suppressVanilla = g_ctx.captions.cfg.enable_gl_flashlight &&
-                          g_ctx.captions.cfg.gl_flashlight_hide_vanilla &&
-                          !g_ctx.glFlashlight.HasFailed() &&
-                          g_ctx.IsFlashlightActiveLocked();
-        ReleaseSRWLockExclusive(&g_ctx.captions.lock);
-        if (suppressVanilla) {
-            std::memset(&g_ctx.dummyFlashDlight, 0, sizeof(g_ctx.dummyFlashDlight));
-            return &g_ctx.dummyFlashDlight;
-        }
-    } else {
-        AcquireSRWLockShared(&g_ctx.captions.lock);
-        bool msgOn = g_ctx.flashlightMsgOn;
-        ReleaseSRWLockShared(&g_ctx.captions.lock);
-        if (msgOn) {
-            static std::atomic<int> s_loggedOtherKey{-999999};
-            if (s_loggedOtherKey.exchange(key, std::memory_order_relaxed) != key) {
-                core::LogMsg("[gl-flash] dlight key=%d (localIdx=%d)", key, localIdx);
-            }
-        }
-    }
-    return orig ? orig(key) : &g_ctx.dummyFlashDlight;
-}
-
-int __cdecl Hook_MsgFunc_Flashlight(const char* pszName, int iSize, void* pbuf) {
-    auto orig = LoadFn<FnUserMsg>(g_ctx.origMsgFlashlight);
-    if (!IsShuttingDown() && pbuf && iSize >= 1) {
-        std::span<const std::byte> buf{static_cast<const std::byte*>(pbuf), static_cast<size_t>(iSize)};
-        bool on = (std::to_integer<int>(buf[0]) != 0);
-        AcquireSRWLockExclusive(&g_ctx.captions.lock);
-        g_ctx.flashlightMsgOn = on;
-        if (!on) {
-            g_ctx.dlightFlashStreak = 0;
-            g_ctx.dlightFlashMs = 0;
-        }
-        ReleaseSRWLockExclusive(&g_ctx.captions.lock);
     }
     return orig ? orig(pszName, iSize, pbuf) : 1;
 }
@@ -617,9 +649,8 @@ int __cdecl Hook_pfnHookUserMsg(const char* szMsgName, void* pfn) {
         };
         if (!hookMsg("Battery",    g_ctx.origMsgBattery,    reinterpret_cast<void*>(Hook_MsgFunc_Battery)) &&
             !hookMsg("Health",     g_ctx.origMsgHealth,     reinterpret_cast<void*>(Hook_MsgFunc_Health)) &&
-            !hookMsg("Damage",     g_ctx.origMsgDamage,     reinterpret_cast<void*>(Hook_MsgFunc_Damage)) &&
-            !hookMsg("WeapPickup", g_ctx.origMsgWeapPickup, reinterpret_cast<void*>(Hook_MsgFunc_WeapPickup))) {
-            hookMsg("Flashlight",  g_ctx.origMsgFlashlight, reinterpret_cast<void*>(Hook_MsgFunc_Flashlight));
+            !hookMsg("Damage",     g_ctx.origMsgDamage,     reinterpret_cast<void*>(Hook_MsgFunc_Damage))) {
+            hookMsg("WeapPickup", g_ctx.origMsgWeapPickup, reinterpret_cast<void*>(Hook_MsgFunc_WeapPickup));
         }
     }
     return orig ? orig(szMsgName, pfn) : 0;
@@ -639,7 +670,7 @@ void PatchEngSlot(Fn& slot, std::atomic<void*>& orig, Fn detour) {
     }
 }
 
-void HookClientEngfuncs(cl_enginefunc_t* eng, bool inDllMain = false) {
+void HookClientEngfuncs(cl_enginefunc_t* eng, bool /*inDllMain*/) {
     if (!eng) return;
     cl_enginefunc_t* expectedEng = nullptr;
     g_ctx.engfuncs.compare_exchange_strong(expectedEng, eng,
@@ -647,31 +678,18 @@ void HookClientEngfuncs(cl_enginefunc_t* eng, bool inDllMain = false) {
     PatchEngSlot(eng->pfnTextMessageGet, g_ctx.origTextMsgGet, Hook_TextMessageGet);
     PatchEngSlot(eng->pfnHookUserMsg,    g_ctx.origHookUserMsg,
                  reinterpret_cast<int(__cdecl*)(const char*, void*)>(Hook_pfnHookUserMsg));
-    if (eng->pEfxAPI && eng->pEfxAPI->CL_AllocDlight &&
-        !g_ctx.origAllocDlight.load(std::memory_order_acquire)) {
-        void* pAlloc = reinterpret_cast<void*>(eng->pEfxAPI->CL_AllocDlight);
-        if (void* orig = hook::InstallInlineHook(pAlloc, reinterpret_cast<void*>(Hook_CL_AllocDlight),
-                                                 &g_ctx.origAllocDlight)) {
-            if (!inDllMain) {
-                core::LogMsg("[gl-flash] Hooked CL_AllocDlight at %p -> %p", pAlloc, orig);
-            }
-        }
-    }
-    AcquireSRWLockShared(&g_ctx.captions.lock);
-    bool hookHudDraws = g_ctx.captions.cfg.hud_compact_armor || g_ctx.captions.cfg.hud_scale > 1.01f;
-    ReleaseSRWLockShared(&g_ctx.captions.lock);
-    if (hookHudDraws) {
-        PatchEngSlot(eng->pfnSPR_Load,         g_ctx.origSprLoad,         Hook_SPR_Load);
-        PatchEngSlot(eng->pfnSPR_Set,          g_ctx.origSprSet,          Hook_SPR_Set);
-        PatchEngSlot(eng->pfnSPR_Draw,         g_ctx.origSprDraw,         Hook_SPR_Draw);
-        PatchEngSlot(eng->pfnSPR_DrawHoles,    g_ctx.origSprDrawHoles,    Hook_SPR_DrawHoles);
-        PatchEngSlot(eng->pfnSPR_DrawAdditive, g_ctx.origSprDrawAdditive, Hook_SPR_DrawAdditive);
-        PatchEngSlot(eng->pfnFillRGBA,         g_ctx.origFillRgba,        Hook_FillRGBA);
-        PatchEngSlot(eng->pfnDrawCharacter,    g_ctx.origDrawChar,        Hook_DrawCharacter);
-        if (eng->pTriAPI) {
-            PatchEngSlot(eng->pTriAPI->Begin, g_ctx.origTriBegin, Hook_TriBegin);
-            PatchEngSlot(eng->pTriAPI->End,   g_ctx.origTriEnd,   Hook_TriEnd);
-        }
+    // Always patch lightweight HUD draw slots so hudSprHandles is tracked from map start
+    // and enabling hud_scale / hud_compact_armor live in F8 or via INI hot-reload works immediately.
+    PatchEngSlot(eng->pfnSPR_Load,         g_ctx.origSprLoad,         Hook_SPR_Load);
+    PatchEngSlot(eng->pfnSPR_Set,          g_ctx.origSprSet,          Hook_SPR_Set);
+    PatchEngSlot(eng->pfnSPR_Draw,         g_ctx.origSprDraw,         Hook_SPR_Draw);
+    PatchEngSlot(eng->pfnSPR_DrawHoles,    g_ctx.origSprDrawHoles,    Hook_SPR_DrawHoles);
+    PatchEngSlot(eng->pfnSPR_DrawAdditive, g_ctx.origSprDrawAdditive, Hook_SPR_DrawAdditive);
+    PatchEngSlot(eng->pfnFillRGBA,         g_ctx.origFillRgba,        Hook_FillRGBA);
+    PatchEngSlot(eng->pfnDrawCharacter,    g_ctx.origDrawChar,        Hook_DrawCharacter);
+    if (eng->pTriAPI) {
+        PatchEngSlot(eng->pTriAPI->Begin, g_ctx.origTriBegin, Hook_TriBegin);
+        PatchEngSlot(eng->pTriAPI->End,   g_ctx.origTriEnd,   Hook_TriEnd);
     }
 }
 
@@ -968,8 +986,9 @@ bool IsShuttingDown() noexcept {
     return g_shuttingDown.load(std::memory_order_acquire);
 }
 
-void ShutdownMod(bool /*processTerminating*/) {
+void ShutdownMod(bool processTerminating) {
     g_shuttingDown.store(true, std::memory_order_release);
+    input_capture::Shutdown(processTerminating);
 }
 
 void TryHookClient(HMODULE cl, bool inDllMain) {
@@ -986,8 +1005,8 @@ void TryHookClient(HMODULE cl, bool inDllMain) {
         return;
     }
 
-    // Reset ONLY client.dll-owned callbacks; hw.dll-owned hooks (CL_AllocDlight,
-    // pfnTextMessageGet, pfnHookUserMsg, SPR/FillRGBA/TriAPI, engfuncs) stay intact.
+    // Reset ONLY client.dll-owned callbacks; hw.dll-owned hooks (pfnTextMessageGet,
+    // pfnHookUserMsg, SPR/FillRGBA/TriAPI, engfuncs) stay intact.
     g_ctx.origInitialize.store(nullptr, std::memory_order_release);
     g_ctx.origHudRedraw.store(nullptr, std::memory_order_release);
     g_ctx.origHudVidInit.store(nullptr, std::memory_order_release);
@@ -997,7 +1016,6 @@ void TryHookClient(HMODULE cl, bool inDllMain) {
     g_ctx.origMsgHealth.store(nullptr, std::memory_order_release);
     g_ctx.origMsgDamage.store(nullptr, std::memory_order_release);
     g_ctx.origMsgWeapPickup.store(nullptr, std::memory_order_release);
-    g_ctx.origMsgFlashlight.store(nullptr, std::memory_order_release);
     g_ctx.clientEngfuncs = nullptr;
     g_ctx.curSprIsHud.store(false, std::memory_order_relaxed);
     {

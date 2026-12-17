@@ -17,7 +17,8 @@ namespace render {
 
 class OverlayRenderer {
 public:
-    void Render(glfont::GlApi& gl, core::CaptionState& state, int screenW, int screenH);
+    void Render(glfont::GlApi& gl, core::CaptionState& state, int screenW, int screenH,
+                bool showPreview = false);
     void InvalidateFonts() noexcept;
 
 private:

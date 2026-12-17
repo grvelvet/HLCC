@@ -17,10 +17,10 @@
 #include "core/caption_state.hpp"
 #include "goldsrc/goldsrc.hpp"
 #include "goldsrc/hev_restore.hpp"
-#include "render/flashlight_gl.hpp"
 #include "render/gl_font.hpp"
 #include "render/hud_fbo_scaler.hpp"
 #include "render/overlay_render.hpp"
+#include "render/settings_overlay.hpp"
 
 namespace goldsrc {
 
@@ -40,7 +40,6 @@ using FnWglSwapBuffers = BOOL(WINAPI*)(HDC);
 using FnLoadgame       = void(__cdecl*)(void);
 using FnHookUserMsg    = int(__cdecl*)(const char* szMsgName, void* pfn);
 using FnUserMsg        = int(__cdecl*)(const char* pszName, int iSize, void* pbuf);
-using FnAllocDlight    = dlight_t*(__cdecl*)(int key);
 using FnSprLoad        = int(__cdecl*)(const char*);
 using FnSprSet         = void(__cdecl*)(int, int, int, int);
 using FnSprDraw        = void(__cdecl*)(int, int, int, const void*);
@@ -57,10 +56,13 @@ inline Fn LoadFn(const std::atomic<void*>& slot) noexcept {
 struct EngineContext {
     core::CaptionState captions;
     render::OverlayRenderer overlay;
+    render::SettingsOverlay settingsOverlay;
     hud_fbo::HudFboScaler hudFbo;
-    gl_flash::GlFlashlight glFlashlight;
     HevRestore hev;
     glfont::GlApi gl;
+
+    bool prevF8Down = false;
+    bool prevF10Down = false;
 
     std::atomic<cl_enginefunc_t*> engfuncs{nullptr};
     cl_enginefunc_t* clientEngfuncs = nullptr; // protected by g_hookLock
@@ -77,18 +79,11 @@ struct EngineContext {
     std::atomic<bool> hwHooked{false};
     std::atomic<bool> clientHooked{false};
     std::atomic<bool> glHooked{false};
-    std::atomic<bool> hudFboCapturedThisFrame{false};
 
     int prevHealthMaxX = 0;
     int curHealthMaxX = 0;
     int prevArmorMinX = 100000;
     int curArmorMinX = 100000;
-
-    bool flashlightMsgOn = false;
-    ULONGLONG dlightFlashMs = 0;
-    int dlightFlashStreak = 0;
-    ULONGLONG swayLastRealMs = 0;
-    dlight_t dummyFlashDlight{};
 
     SRWLOCK sprLock = SRWLOCK_INIT;
     std::unordered_set<int> hudSprHandles;
@@ -114,8 +109,6 @@ struct EngineContext {
     std::atomic<void*> origMsgHealth{nullptr};
     std::atomic<void*> origMsgDamage{nullptr};
     std::atomic<void*> origMsgWeapPickup{nullptr};
-    std::atomic<void*> origMsgFlashlight{nullptr};
-    std::atomic<void*> origAllocDlight{nullptr};
     std::atomic<void*> origSprLoad{nullptr};
     std::atomic<void*> origSprSet{nullptr};
     std::atomic<void*> origSprDraw{nullptr};
@@ -126,20 +119,8 @@ struct EngineContext {
     std::atomic<void*> origTriBegin{nullptr};
     std::atomic<void*> origTriEnd{nullptr};
 
-    bool IsFlashlightActiveLocked() const noexcept {
-        if (origMsgFlashlight.load(std::memory_order_acquire) != nullptr) {
-            return flashlightMsgOn;
-        }
-        ULONGLONG now = GetTickCount64();
-        return (dlightFlashStreak >= 6 && dlightFlashMs != 0 &&
-                now >= dlightFlashMs && (now - dlightFlashMs) < 160);
-    }
-
     void ClearAllBuffersLocked() {
         captions.ClearBuffersLocked();
-        flashlightMsgOn = false;
-        dlightFlashMs = 0;
-        dlightFlashStreak = 0;
     }
 };
 
